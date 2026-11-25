@@ -1,0 +1,17 @@
+# Rust and Maven build output
+target/
+agents/target/
+
+# Runtime data and large generated logs
+data/
+results/events/
+
+# Secrets (NFR-SEC-04)
+.env
+
+# Python
+__pycache__/
+
+# OS and editor files
+.DS_Store
+.idea/

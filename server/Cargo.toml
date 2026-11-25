@@ -1,0 +1,31 @@
+[package]
+name = "agentguard"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+publish = false
+
+[[bin]]
+name = "agentguard-server"
+path = "src/main.rs"
+
+# Versions pinned at T1.1 (2026-11-25); exact versions live in Cargo.lock.
+[dependencies]
+arc-swap = "1.9.5"
+axum = "0.8.9"
+clap = { version = "4.6.10", features = ["derive"] }
+dashmap = "6.2.1"
+imbl = "7.0.2"
+rand = "0.10.4"
+reqwest = { version = "0.13.5", features = ["json"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["full"] }
+tower-http = { version = "0.6.11", features = ["limit", "trace"] }
+tracing = "0.1.44"
+tracing-subscriber = "0.3.23"
+
+[dev-dependencies]
+criterion = "0.8.2"
+tower = { version = "0.5.3", features = ["util"] }

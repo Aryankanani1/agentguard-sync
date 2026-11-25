@@ -1,0 +1,4 @@
+# Plotting only (NFR-PORT-04: Python 3.10+). Lower bounds, not exact pins:
+# the newest pandas (3.x) and matplotlib (3.11) need Python 3.11.
+matplotlib>=3.8
+pandas>=2.1

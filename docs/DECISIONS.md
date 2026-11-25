@@ -1,0 +1,119 @@
+# AgentGuard-Sync — Decision Log
+
+Short architecture decision records. Add a new entry whenever you change a requirement, pick between options, defer a SHOULD, or deviate from `DESIGN.md`. Never edit an accepted entry's decision; supersede it with a new one.
+
+Template:
+
+```
+## ADR-NNN — <title>
+- Date / Status: YYYY-MM-DD / Proposed | Accepted | Superseded by ADR-MMM
+- Context: <what forced the choice>
+- Decision: <what we do>
+- Consequences: <trade-offs, what it rules out>
+- Evidence: <file/test/measurement that supports it>
+```
+
+---
+
+## ADR-001 — The server owns the data; check and write are one atomic CAS
+- Date / Status: 2026-11-01 / Accepted
+- Context: The original idea was a Rust "watcher" that validated version tokens while Java wrote the data separately. That is a check-then-act race: agent A validates v1→v2; before A writes, agent B reads the old data with version 2, validates 2→3, and writes on stale data — a lost update.
+- Decision: The Rust service stores the values. `commit` validates against a snapshot and installs the new snapshot with one compare-and-swap. No separate validate endpoint exists.
+- Consequences: Clients never write data anywhere else. All correctness lives in one place (`apply` + store commit loop).
+- Evidence: `evidence/T0-design-spike` — RMW stress 128,000/128,000.
+
+## ADR-002 — Per-field versions and declared read sets
+- Date / Status: 2026-11-01 / Accepted
+- Context: A single version per record rejects writes that touch different fields (enrichment vs billing). Checking only the written fields misses stale *inputs* (email draft based on an old tier).
+- Decision: Every field has a version; `field`-mode commits validate the declared `read_set` plus each `set` op's expected version. Appends never conflict.
+- Consequences: Agents must declare what they read; under-declaring is a documented limitation. Automatic read-set inference (S-Bus) is a non-goal (NG-03).
+- Evidence: spike test `stale_read_set_is_rejected`; `disjoint_fields_never_conflict` (32,000 appends, 0 conflicts).
+
+## ADR-003 — Snapshot CAS with `arc-swap`; honest lock-free scope
+- Date / Status: 2026-11-01 / Accepted
+- Context: The plan wants a lock-free hot path, but an `AtomicU64` can't hold a record, and a concurrent map is not lock-free.
+- Decision: Each record is `Arc<ArcSwap<Snapshot>>`; commits build a new immutable snapshot and `compare_and_swap` the pointer. Record index is `DashMap` (sharded locks). A `MutexStore` exists for comparison.
+- Consequences: "Lock-free" may only describe the per-record commit path (NFR-DOC-02). Losing a CAS race triggers re-validation, not a 409.
+- Evidence: spike — 6,093 internal CAS retries in the RMW test with 0 lost updates.
+
+## ADR-004 — Persistent collections (`imbl`) for snapshots
+- Date / Status: 2026-11-01 / Accepted
+- Context: Clone-on-write with `Vec`/`BTreeMap` copies the whole record per commit; log fields make appends O(n²).
+- Decision: `imbl::OrdMap` for fields, `imbl::Vector` for log values.
+- Consequences: Extra dependency; cheap snapshot clones.
+- Evidence: spike — 32,000 appends: 33.99 s with `Vec` → 0.39 s with `imbl` (same machine, release build).
+
+## ADR-005 — HTTP/JSON with Axum, not gRPC
+- Date / Status: 2026-11-01 / Accepted
+- Context: The original plan mentioned gRPC/Tonic. Agent tasks take seconds; transport cost is microseconds.
+- Decision: HTTP/JSON (axum 0.8). gRPC is a non-goal (NG-06).
+- Consequences: Simpler tooling on both sides (curl-debuggable). NFR-PERF-02 checks the overhead claim.
+- Evidence: to be confirmed by T1.9 and T3.2 (`server_time_share`).
+
+## ADR-006 — Simulated LLM by default, seeded per task and attempt
+- Date / Status: 2026-11-01 / Accepted
+- Context: Real LLM calls for 144 runs would cost money and add noise; strategies must face identical work to compare fairly.
+- Decision: `SimulatedLlm` with a latency/token model; RNG seeded by `(seed, agent, task, kind, attempt)`. Real LLM is optional (FR-A06) for calibration.
+- Consequences: Results depend on model assumptions (listed in README limitations).
+- Evidence: NFR-REP-01/02 tests in T2.2/T2.3.
+
+## ADR-007 — Serial baseline and an ablation strategy
+- Date / Status: 2026-11-01 / Accepted
+- Context: To claim that per-field versioning *and* rebase each help, their effects must be separated; ratios need a common reference.
+- Decision: S0 SERIAL is the reference for token cost and speed. S4 OCC_FIELD (per-field, full regenerate) sits between S3 and S5 as an ablation.
+- Consequences: Six strategies instead of four; matrix is 144 runs.
+- Evidence: —
+
+## ADR-008 — Single node with WAL and contiguous-ack fsync
+- Date / Status: 2026-11-01 / Accepted
+- Context: In-memory only loses everything on restart. Commits on one record can reach the WAL channel out of order.
+- Decision: JSON-lines WAL; `none|async|fsync`. In `fsync`, ack rv *k* only after all rv < *k* of that record are durable. Replay sorts per record and stops at gaps.
+- Consequences: No replication (NG-01). `async` has a bounded loss window.
+- Evidence: to be produced by T1.7 crash tests.
+
+## ADR-009 — Headline metric: token cost ratio vs serial
+- Date / Status: 2026-11-01 / Accepted
+- Context: Raw requests/second measures the wrong thing for LLM agents; CoAgent reports token cost relative to serial execution.
+- Decision: `token_cost_ratio = tokens_total / tokens_total(S0)`, plus speedup vs S0 and p95 time-to-commit.
+- Consequences: Directly comparable (with caveats) to CoAgent's published ratios.
+- Evidence: —
+
+## ADR-010 — Positioning: implementation and reproduction, not novelty
+- Date / Status: 2026-11-01 / Accepted
+- Context: S-Bus (May 2026) and CoAgent (June 2026) already published HTTP OCC middleware for agents and the OCC-vs-repair token comparison.
+- Decision: The README presents the project as an implementation of 2026 research with per-field merging and a reproduction on a CRM workload; prior art cited.
+- Consequences: Banned-phrase list (NFR-DOC-01); hypotheses may be refuted and must be reported as such.
+- Evidence: prior-art table in `DESIGN.md §14`.
+
+## ADR-011 — No `synchronized` around blocking work in virtual threads
+- Date / Status: 2026-11-01 / Accepted
+- Context: On Java 21, a virtual thread blocked inside `synchronized` pins its carrier thread (fixed only in later JDKs), which would distort concurrency results.
+- Decision: Use `ReentrantLock` / `Semaphore` / concurrent collections; no `synchronized` in `agents/src/main`.
+- Consequences: Checked by grep in T2.5.
+- Evidence: —
+
+## ADR-012 — Java library versions pinned at T1.1
+- Date / Status: 2026-11-01 / Accepted 2026-11-25 (T1.1)
+- Context: Maven Central was unreachable from the environment that wrote these docs, so Java versions could not be verified.
+- Decision: At T1.1, resolve the latest stable Jackson, JUnit (Jupiter API; JUnit 6 is the current major line and requires Java 17+, so it runs on Java 21 — use it unless a plugin forces JUnit 5), and (at T2.7) LangChain4j 1.x on the developer machine; record exact versions here and mark this ADR Accepted.
+- Resolved 2026-11-25 from Maven Central metadata (latest non-alpha/beta/RC), pinned in `agents/pom.xml`:
+  - Jackson **3.3.0** (`tools.jackson.core:jackson-databind`). Jackson 3 is the current major line; the latest 2.x was 2.23.0. Jackson 3 uses the `tools.jackson.*` packages and unchecked exceptions; annotations stay in `com.fasterxml.jackson.annotation`.
+  - JUnit **6.1.3** (`org.junit:junit-bom`, artifact `junit-jupiter`). No plugin forced JUnit 5.
+  - Plugins: clean 3.5.0, resources 3.5.0, compiler 3.16.0 (`release` 21), surefire 3.6.1, jar 3.5.1, shade 3.6.2 (fat jar `agents/target/agentguard-agents.jar`), install 3.2.0.
+  - LangChain4j: still open, resolved at T2.7.
+- Consequences: If T2.7 adds LangChain4j, it brings Jackson 2.x transitively. The two lines use different packages, so they coexist on the classpath; only the jar grows.
+- Evidence: `evidence/T1.1.md`.
+
+## ADR-013 — Learning mode: every session ends with a gate
+- Date / Status: 2026-11-19 / Accepted (owner's request)
+- Context: The owner wants to learn — concurrency, databases, caching, load balancing, LLD/HLD, research papers, AI systems — not ship code they can't explain. Claude Code writes the code, so understanding has to be checked explicitly.
+- Decision: The build runs as 40 three-hour sessions over 8 weeks (`learning/CURRICULUM.md`, 5 sessions a week). Each session: build one slice → one verified resource from `learning/RESOURCES.md` → the owner explains the code → six questions (3 basic, 2 interview, 1 code). PASS = explain-back ≥ 3/4 and quiz ≥ 5/6; otherwise retry, then OPEN (no new code until a re-gate passes). Tasks are ticked only after their gates pass (NFR-LEARN-01..04). Mock interviews at S10, S20, S30, S40. Rules: `learning/PROTOCOL.md`.
+- Consequences: 8 weeks instead of 3; smaller build slices; T2.7 (real LLM), an MCP server and a real-agent study move to after the curriculum. Every link the owner gets is pre-verified, so Claude Code never invents URLs. The owner can skip a gate only with an exact phrase, and every skip is logged and audited.
+- Evidence: `make learning-audit` output in T3.6.
+
+## ADR-014 — Part 4 learning labs; NG-01 and NG-10 amended; FR-B09 redefined
+- Date / Status: 2026-11-19 / Accepted (owner's request)
+- Context: The owner's learning path includes databases, caching, rate limiting, load balancing and HLD. The core benchmark (one node, simulated agents) doesn't exercise them, and NG-01 excluded all multi-node work.
+- Decision: Add T4.1–T4.5 (`DESIGN.md §16`): a Postgres baseline in the load generator (FR-B09, redefined from "S3_PG in the agent matrix" to four SQL concurrency modes on the read-modify-write workload), conditional GET + a version-validated client cache (FR-S19, FR-A09), a token-bucket rate limiter (FR-S20), a stateless consistent-hash router over independent nodes with health checks and a round-robin negative control (FR-R01..FR-R05), and `docs/HLD.md` (FR-D04). NG-01 now excludes replication, consensus, data movement and cross-node transactions, but allows the router. NG-10 allows a `docker-compose.yml` that only starts the Postgres baseline. Also fixed: `reqwest` is a normal dependency because the `loadgen` and router binaries use it.
+- Consequences: All labs are off or absent in the benchmark matrix, so benchmark results are unaffected. With no replication, a down node's records return 503 until it restarts (consistency over availability) — documented in `DESIGN.md §15` and `HLD.md`. The README gains a "Learning labs" section.
+- Evidence: T4.1–T4.5 evidence files.
