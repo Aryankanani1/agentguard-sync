@@ -119,8 +119,15 @@ Template:
 - Evidence: T4.1–T4.5 evidence files.
 
 ## ADR-015 — Rust foundation sessions S01A and S01B before S02
-- Date / Status: 2026-11-25 / Accepted (owner's request)
+- Date / Status: 2026-11-25 / Accepted (owner's request); practice mode superseded by ADR-016
 - Context: S01 (ownership) passed only after a re-gate, TEACH mode and two retries (`learning/LOG.md`, `learning/notes/S01.md`). Rust is the owner's first systems language: they could not yet read the spike's syntax (`let mut`, a last-line expression as the return value, structs, `.clone()`). The curriculum skips Rust Book chapters 3 (common concepts) and 5 (structs), although S02 builds `model.rs`, which is mostly structs. And until now the owner never wrote code: the gates test explaining, while interviews also test writing.
 - Decision: Add two **foundation** sessions after S01 — S01A (R01A, Rust Book ch. 3) and S01B (R01B, Rust Book ch. 5). The owner reads first, then writes small exercise programs in `learning/practice/s01a` and `learning/practice/s01b`; Claude Code reviews and gives hints but never writes solution code (`PROTOCOL.md` §3a). Then the normal gate with the same pass marks (explain-back on the owner's own code and spike lines, six questions). No task slice and no product code. Both links were verified on 2026-11-25. `scripts/learning_audit.py` now accepts session and resource ids with a letter suffix: such sessions must be type `foundation`, need exactly one resource, and sit outside the 5-per-week count; S01..S40 are still required exactly once.
 - Consequences: 42 sessions. Every later session moves two session days later (the plan ends about two session days after Jan 15, 2027). Week 1 has seven sessions; its outreach still follows S05. The exercises also target S01's open weak topics (the `Copy` rule, the dangling-reference fix, the half-updated record). Practice crates live under `learning/` and are not part of `make verify`.
 - Evidence: `make learning-audit` output after this change; S01 rows in `learning/LOG.md`.
+
+## ADR-016 — Foundation practice: Claude Code writes, the owner predicts and reviews
+- Date / Status: 2026-11-26 / Accepted (owner's decision, start of S01A)
+- Context: ADR-015 had the owner type the foundation exercises. The owner declined: they want to learn by reviewing code, not typing it, and have no time for typing (learning/notes/S01A.md).
+- Decision: Supersedes ADR-015's practice mode only. In PRACTICE, Claude Code writes each exercise program (including the deliberately broken versions) in `learning/practice/<session>/`. Before each run, the owner predicts the result in one line (compiles or not; output or error); then Claude Code runs it and shows the real output, and the owner says what they got right or wrong and why. The rest of ADR-015 stands (sessions, resources, gate, audit).
+- Consequences: The owner still practises reading code and compiler errors, but not writing Rust; live-coding interviews remain untested by this plan. The explain-back is about code Claude Code wrote, as in build sessions.
+- Evidence: learning/notes/S01A.md (owner's words).
