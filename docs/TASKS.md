@@ -10,7 +10,7 @@ Rules (from `CLAUDE.md`):
 
 - [x] T0 Design spike (done 2026-11-01 — `evidence/T0-design-spike/EVIDENCE.md`)
 - **Part 1 — Rust service** (curriculum S01–S16)
-- [ ] T1.1 Repo scaffold, Makefile, verify pipeline
+- [x] T1.1 Repo scaffold, Makefile, verify pipeline (done 2026-11-25 — `evidence/T1.1.md`; gate S01 PASS)
 - [ ] T1.2 Data model + pure `apply()` with full unit tests
 - [ ] T1.3 Store trait + ArcSwapStore + concurrency stress tests
 - [ ] T1.4 HTTP API (create/get/commit/health) + error model + limits
@@ -63,9 +63,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
   - Commit the `learning/` folder as it is.
   - `make verify` = `cargo fmt --check` + `cargo clippy --all-targets -- -D warnings` + `cargo test` + `mvn -q -f agents/pom.xml verify`.
 - **Done when:**
-  - [ ] `make build` and `make verify` succeed on an empty skeleton.
-  - [ ] `cargo run -p agentguard -- --help` prints the CLI (flags may be stubs).
-  - [ ] Tree matches `CLAUDE.md` repo layout.
+  - [x] `make build` and `make verify` succeed on an empty skeleton.
+  - [x] `cargo run -p agentguard -- --help` prints the CLI (flags may be stubs).
+  - [x] Tree matches `CLAUDE.md` repo layout.
 - **Evidence:** `tree -L 2 -I target`, output of `make verify`, `rustc --version`, `java -version`, `mvn -v`.
 
 ### T1.2 — Data model + pure `apply()`
