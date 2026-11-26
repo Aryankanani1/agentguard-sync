@@ -131,7 +131,7 @@ The owner builds this project to learn (ADR-013). These requirements make the le
 
 | ID | Pri | Requirement |
 |---|---|---|
-| NFR-LEARN-01 | MUST | A task box in `TASKS.md` is ticked only when every curriculum session for that task has a PASS or SKIPPED gate in `learning/LOG.md`. |
+| NFR-LEARN-01 | MUST | A task box in `TASKS.md` is ticked only when every curriculum session for that task has a logged gate in `learning/LOG.md` (any result; amended by ADR-017 — gates never block building). |
 | NFR-LEARN-02 | MUST | Every link given to the owner comes from `learning/RESOURCES.md` (verified links); each session gives exactly one resource (`learning/PROTOCOL.md` §4). |
 | NFR-LEARN-03 | MUST | Every session logs its start and end time and lasts ≤ 180 minutes; an overrun is logged with its reason. |
 | NFR-LEARN-04 | MUST | The owner's explanations and answers are saved verbatim in `learning/notes/Snn.md` for every logged session. |
