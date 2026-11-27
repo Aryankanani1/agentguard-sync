@@ -12,7 +12,7 @@ Rules (from `CLAUDE.md`):
 - **Part 1 — Rust service** (curriculum S01–S16)
 - [x] T1.1 Repo scaffold, Makefile, verify pipeline (done 2026-11-25 — `evidence/T1.1.md`; gate S01 PASS)
 - [x] T1.2 Data model + pure `apply()` with full unit tests (done 2026-11-27 — `evidence/T1.2.md`)
-- [ ] T1.3 Store trait + ArcSwapStore + concurrency stress tests
+- [x] T1.3 Store trait + ArcSwapStore + concurrency stress tests (done 2026-11-27 — `evidence/T1.3.md`)
 - [ ] T1.4 HTTP API (create/get/commit/health) + error model + limits
 - [ ] T1.5 Leases + `lease` mode
 - [ ] T1.6 Stats, stale-commit accounting, tracing
@@ -83,11 +83,11 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.2
 - **Build:** `store/mod.rs` trait `Store { create, get, commit, reset }`; `store/arcswap.rs` with the CAS loop from `DESIGN.md §4`; `cas_retries` counter (temporary atomic; moves to `stats.rs` in T1.6). Port the spike's tests to `tests/stress.rs` and make them generic over `Store`.
 - **Done when:**
-  - [ ] RMW stress: 64 threads × 2,000 → final exactly 128,000 (prints `EVIDENCE` line with conflicts and CAS retries).
-  - [ ] LWW negative control: same workload in `unchecked` ends < 128,000.
-  - [ ] Appends: 32 threads × 1,000 → 32,000 items, zero conflicts, CAS retries > 0, wall time < 2 s (release).
-  - [ ] Stale read-set test passes.
-  - [ ] `make stress` runs the stress tests 5× in release mode: 5/5 pass.
+  - [x] RMW stress: 64 threads × 2,000 → final exactly 128,000 (prints `EVIDENCE` line with conflicts and CAS retries).
+  - [x] LWW negative control: same workload in `unchecked` ends < 128,000.
+  - [x] Appends: 32 threads × 1,000 → 32,000 items, zero conflicts, CAS retries > 0, wall time < 2 s (release).
+  - [x] Stale read-set test passes.
+  - [x] `make stress` runs the stress tests 5× in release mode: 5/5 pass.
 - **Evidence:** full `make stress` output (EVIDENCE lines from all 5 rounds), timing of the append test.
 
 ### T1.4 — HTTP API

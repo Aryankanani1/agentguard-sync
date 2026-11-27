@@ -1,0 +1,205 @@
+//! `ArcSwapStore`: each record is an atomic pointer to an immutable snapshot.
+//!
+//! A commit loads the current snapshot, builds the next one with the pure
+//! `apply()`, and installs it with one compare-and-swap. If another commit got
+//! there first, the loop re-validates against the newer snapshot; a 409 is
+//! returned only when the caller's declared versions really changed (FR-S09).
+//!
+//! Lock-free scope (NFR-DOC-02): the per-record commit path never takes a lock.
+//! The record index is a `DashMap`, which uses sharded locks for lookup/insert.
+
+use super::{Committed, Store, StoreError};
+use crate::apply::apply;
+use crate::model::{CommitRequest, Field, Snapshot};
+use arc_swap::ArcSwap;
+use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+#[derive(Default)]
+pub struct ArcSwapStore {
+    records: DashMap<String, Arc<ArcSwap<Snapshot>>>,
+    cas_retries: AtomicU64,
+}
+
+impl Store for ArcSwapStore {
+    fn create(
+        &self,
+        id: &str,
+        fields: imbl::OrdMap<String, Field>,
+    ) -> Result<Arc<Snapshot>, StoreError> {
+        match self.records.entry(id.to_string()) {
+            Entry::Occupied(_) => Err(StoreError::AlreadyExists(id.to_string())),
+            Entry::Vacant(slot) => {
+                let snapshot = Arc::new(Snapshot {
+                    record_version: 1,
+                    fields,
+                });
+                slot.insert(Arc::new(ArcSwap::new(Arc::clone(&snapshot))));
+                Ok(snapshot)
+            }
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<Arc<Snapshot>> {
+        self.records.get(id).map(|cell| cell.load_full())
+    }
+
+    fn commit(&self, id: &str, req: &CommitRequest) -> Result<Committed, StoreError> {
+        // Clone the cell's Arc out so the index shard lock is released before the loop.
+        let cell = self
+            .records
+            .get(id)
+            .map(|r| Arc::clone(r.value()))
+            .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        loop {
+            let cur = cell.load_full();
+            let out = apply(&cur, req)?; // a conflict is final: no retry
+            let next = Arc::new(out.next);
+            // `cur` is still alive here, so its address can't be reused by another
+            // snapshot: pointer equality means "nobody committed since we loaded".
+            let prev = cell.compare_and_swap(&cur, Arc::clone(&next));
+            if Arc::ptr_eq(&prev, &cur) {
+                return Ok(Committed {
+                    snapshot: next,
+                    stale: out.stale,
+                    field_versions: out.field_versions,
+                });
+            }
+            // Lost the race: validate again against the newer snapshot. Relaxed is
+            // enough for a counter that orders nothing else.
+            self.cas_retries.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn reset(&self) {
+        self.records.clear();
+        self.cas_retries.store(0, Ordering::Relaxed);
+    }
+
+    fn cas_retries(&self) -> u64 {
+        self.cas_retries.load(Ordering::Relaxed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::apply::Rejection;
+    use crate::model::{CommitRequest, Field, Mode, Op, Value};
+    use crate::store::{Store, StoreError};
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn fields() -> imbl::OrdMap<String, Field> {
+        let mut f = imbl::OrdMap::new();
+        f.insert(
+            "balance".to_string(),
+            Field {
+                value: Value::Scalar(json!(0)),
+                version: 1,
+                updated_by: "system".into(),
+            },
+        );
+        f
+    }
+
+    fn set_balance(value: i64, expected: u64) -> CommitRequest {
+        CommitRequest {
+            agent_id: "billing-0".into(),
+            task_id: "billing-0/0".into(),
+            mode: Mode::Field,
+            expected_record_version: None,
+            lease_id: None,
+            read_set: BTreeMap::new(),
+            ops: vec![Op::Set {
+                field: "balance".into(),
+                expected_version: expected,
+                value: json!(value),
+            }],
+        }
+    }
+
+    fn balance_of(s: &Snapshot) -> serde_json::Value {
+        match &s.fields["balance"].value {
+            Value::Scalar(v) => v.clone(),
+            Value::Log(_) => panic!("balance is a log"),
+        }
+    }
+
+    #[test]
+    fn create_then_get_returns_record_version_1() {
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        let snap = store.get("c1").unwrap();
+        assert_eq!(snap.record_version, 1);
+        assert_eq!(snap.version_of("balance"), 1);
+    }
+
+    #[test]
+    fn create_existing_id_is_already_exists() {
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        assert_eq!(
+            store.create("c1", fields()),
+            Err(StoreError::AlreadyExists("c1".into()))
+        );
+    }
+
+    #[test]
+    fn unknown_ids_are_not_found() {
+        let store = ArcSwapStore::default();
+        assert!(store.get("nope").is_none());
+        assert_eq!(
+            store.commit("nope", &set_balance(1, 1)).unwrap_err(),
+            StoreError::NotFound("nope".into())
+        );
+    }
+
+    #[test]
+    fn commit_installs_the_next_snapshot() {
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        let done = store.commit("c1", &set_balance(5, 1)).unwrap();
+        assert_eq!(done.snapshot.record_version, 2);
+        assert_eq!(done.field_versions.get("balance"), Some(&2));
+        assert!(!done.stale);
+        let now = store.get("c1").unwrap();
+        assert_eq!((now.record_version, balance_of(&now)), (2, json!(5)));
+    }
+
+    #[test]
+    fn conflict_is_passed_through_and_changes_nothing() {
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        let err = store.commit("c1", &set_balance(5, 7)).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Rejected(Rejection::Conflict { .. })
+        ));
+        assert_eq!(store.get("c1").unwrap().record_version, 1);
+        assert_eq!(store.cas_retries(), 0);
+    }
+
+    #[test]
+    fn a_reader_keeps_its_snapshot_while_commits_happen() {
+        // Readers hold an immutable snapshot: a later commit installs a new one and never edits theirs.
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        let before = store.get("c1").unwrap();
+        store.commit("c1", &set_balance(5, 1)).unwrap();
+        assert_eq!((before.record_version, balance_of(&before)), (1, json!(0)));
+        assert_eq!(store.get("c1").unwrap().record_version, 2);
+    }
+
+    #[test]
+    fn reset_clears_records_and_counters() {
+        let store = ArcSwapStore::default();
+        store.create("c1", fields()).unwrap();
+        store.reset();
+        assert!(store.get("c1").is_none());
+        assert_eq!(store.cas_retries(), 0);
+        store.create("c1", fields()).unwrap();
+    }
+}

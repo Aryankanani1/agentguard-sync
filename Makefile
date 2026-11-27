@@ -1,6 +1,8 @@
 # AgentGuard-Sync — build, test and benchmark entry points (CLAUDE.md "Commands").
 # Targets whose code does not exist yet print "TODO <task-id>" and exit 0 (TASKS.md T1.1).
 
+SHELL := /bin/bash
+
 CARGO := cargo
 RUST  := --manifest-path server/Cargo.toml
 MVN   := mvn -q -f agents/pom.xml
@@ -26,13 +28,20 @@ verify:
 learning-audit:
 	python3 scripts/learning_audit.py
 
+# Concurrency stress tests: 5 rounds, release build, one test at a time (NFR-COR-03).
+stress:
+	@set -o pipefail; for i in 1 2 3 4 5; do \
+	  echo "== stress round $$i/5"; \
+	  $(CARGO) test -q --release $(RUST) --test stress -- --nocapture --test-threads=1 2>&1 \
+	    | grep -E 'EVIDENCE|test result|panicked|FAILED' || exit 1; \
+	done; echo "stress: 5/5 rounds passed"
+
 clean:
 	$(CARGO) clean $(RUST)
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
 test-integration: ; @echo "TODO T2.1"
-stress:           ; @echo "TODO T1.3"
 server:           ; @echo "TODO T1.4"
 server-admin:     ; @echo "TODO T1.6"
 crash-test:       ; @echo "TODO T1.7"
