@@ -389,8 +389,8 @@ async fn oversize_body_scalar_and_log_item_are_413_payload_too_large() {
 }
 
 #[tokio::test]
-async fn lease_mode_is_423_until_the_lease_table_exists() {
-    // ADR-023: no lease can be valid before T1.5 adds the lease table.
+async fn lease_mode_without_a_held_lease_is_423_lease_invalid() {
+    // No lease was acquired, so "l-1" can't be valid (full lease tests: tests/leases.rs).
     let app = seeded().await;
     let mut body = commit_body(
         "lease",

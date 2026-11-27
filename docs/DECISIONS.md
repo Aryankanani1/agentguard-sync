@@ -199,3 +199,15 @@ Template:
   6. **Until T1.7** the server runs in memory only: `--durability` other than `none` prints a warning; the incarnation is a random 63-bit value (ADR-021). `--store mutex` exits with an error until T1.8.
 - Consequences: Two test files are over the ~400-line guideline (NFR-MAINT-07): `server/src/apply/tests.rs` (514 lines, one test per `apply()` branch plus the incarnation tests) and `server/tests/http_api.rs` (407 lines, one test per HTTP path and error code). Each keeps one table of cases in one place; production files stay under 400.
 - Evidence: `server/tests/http_api.rs`; `evidence/T1.4.md`.
+
+## ADR-024 — Lease details settled while building T1.5
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. The lease table lives inside the store (`ArcSwapStore` owns a `LeaseTable`), so `reset` clears it and the store checks leases in `commit` as `DESIGN.md §4` shows; `Store` gained `acquire_lease`, `release_lease`, `lease_counts`.
+  2. `ttl_ms` must be 1..=86,400,000 (24 h) and `agent_id` non-empty, else 400.
+  3. The 423 `locked` body carries `message` too (FR-S18: every error has `error` + `message`), plus `held_by` and `retry_after_ms` rounded up to ≥ 1.
+  4. Releasing an already-expired lease → 404 (as `§3.5`: "unknown or already expired"). A `lease`-mode commit without `lease_id` → 400 from `apply()`; with a missing, foreign, wrong or expired lease → 423 `lease_invalid`.
+  5. The temporary 423 guard of ADR-023 item 3 is replaced by the real check.
+  6. Lease functions take `now: Instant` so unit tests control time without sleeping; the store passes `Instant::now()` (monotonic).
+- Consequences: The known fencing gap (check before the CAS, `DESIGN.md §6`) is unchanged and documented.
+- Evidence: `evidence/T1.5.md`.

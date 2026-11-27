@@ -10,17 +10,20 @@
 
 use super::{Committed, Store, StoreError};
 use crate::apply::apply;
-use crate::model::{CommitRequest, Field, Snapshot};
+use crate::lease::{LeaseCounts, LeaseGrant, LeaseTable};
+use crate::model::{CommitRequest, Field, Mode, Snapshot};
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
 pub struct ArcSwapStore {
     records: DashMap<String, Arc<ArcSwap<Snapshot>>>,
     cas_retries: AtomicU64,
     incarnation: AtomicU64,
+    leases: LeaseTable,
 }
 
 impl ArcSwapStore {
@@ -30,6 +33,7 @@ impl ArcSwapStore {
             records: DashMap::new(),
             cas_retries: AtomicU64::new(0),
             incarnation: AtomicU64::new(incarnation),
+            leases: LeaseTable::default(),
         }
     }
 }
@@ -70,6 +74,14 @@ impl Store for ArcSwapStore {
             .get(id)
             .map(|r| Arc::clone(r.value()))
             .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
+        // Lease check before the loop, not inside it: the known fencing gap of the
+        // S2 baseline (DESIGN.md §6). A missing lease_id is left to apply() (400).
+        if req.mode == Mode::Lease
+            && let Some(lease_id) = &req.lease_id
+        {
+            self.leases
+                .check(id, lease_id, &req.agent_id, Instant::now())?;
+        }
         loop {
             let cur = cell.load_full();
             let out = apply(&cur, req, self.incarnation())?; // a conflict is final: no retry
@@ -92,6 +104,7 @@ impl Store for ArcSwapStore {
 
     fn reset(&self) {
         self.records.clear();
+        self.leases.clear();
         self.cas_retries.store(0, Ordering::Relaxed);
         // Versions restart at 1 for re-created records: old ones must not match (ADR-021).
         self.incarnation.fetch_add(1, Ordering::Relaxed);
@@ -105,6 +118,26 @@ impl Store for ArcSwapStore {
     // data is published through it, and resets happen between runs.
     fn incarnation(&self) -> u64 {
         self.incarnation.load(Ordering::Relaxed)
+    }
+
+    fn acquire_lease(
+        &self,
+        id: &str,
+        agent_id: &str,
+        ttl: Duration,
+    ) -> Result<LeaseGrant, StoreError> {
+        if !self.records.contains_key(id) {
+            return Err(StoreError::NotFound(id.to_string()));
+        }
+        Ok(self.leases.acquire(id, agent_id, ttl, Instant::now())?)
+    }
+
+    fn release_lease(&self, id: &str, lease_id: &str) -> Result<(), StoreError> {
+        Ok(self.leases.release(id, lease_id, Instant::now())?)
+    }
+
+    fn lease_counts(&self) -> LeaseCounts {
+        self.leases.counts()
     }
 }
 

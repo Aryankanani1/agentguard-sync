@@ -13,6 +13,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+const LEASE_THREADS: u64 = 16;
+const LEASE_PER_THREAD: u64 = 200;
+const LEASE_TTL: Duration = Duration::from_secs(10);
+
 const RMW_THREADS: u64 = 64;
 const RMW_PER_THREAD: u64 = 2_000;
 const APPEND_THREADS: u64 = 32;
@@ -249,6 +253,51 @@ fn stale_read_set_is_rejected(name: &str, store: Arc<dyn Store>) {
         other => panic!("expected a conflict on phone, got {other:?}"),
     }
     println!("EVIDENCE {name} stale_read_set: rejected field=phone expected=1 current=2");
+}
+
+/// T1.5: acquire → read-modify-write in `lease` mode → release. The lease is the
+/// only protection (no version checks), so mutual exclusion must hold.
+fn lease_rmw_loses_no_updates(name: &str, store: Arc<dyn Store>) {
+    seed(&*store);
+    let denied = Arc::new(AtomicU64::new(0));
+    let (s, d) = (Arc::clone(&store), Arc::clone(&denied));
+    run_threads(LEASE_THREADS, move |t| {
+        let agent = format!("agent-{t}");
+        for _ in 0..LEASE_PER_THREAD {
+            let lease = loop {
+                match s.acquire_lease("c1", &agent, LEASE_TTL) {
+                    Ok(lease) => break lease,
+                    Err(StoreError::Locked { .. }) => {
+                        d.fetch_add(1, Ordering::Relaxed);
+                        thread::yield_now();
+                    }
+                    Err(e) => panic!("{e:?}"),
+                }
+            };
+            let (bal, _) = balance(&s.get("c1").unwrap());
+            let op = Op::Set {
+                field: "balance".into(),
+                expected_version: 0,
+                value: json!(bal + 1),
+            };
+            let mut req = request(s.incarnation(), t, Mode::Lease, &[], vec![op]);
+            req.lease_id = Some(lease.lease_id.clone());
+            s.commit("c1", &req).unwrap();
+            s.release_lease("c1", &lease.lease_id).unwrap();
+        }
+    });
+    let (bal, _) = balance(&store.get("c1").unwrap());
+    let expected = (LEASE_THREADS * LEASE_PER_THREAD) as i64;
+    println!(
+        "EVIDENCE {name} lease_rmw: expected={expected} actual={bal} denied={}",
+        denied.load(Ordering::Relaxed)
+    );
+    assert_eq!(bal, expected);
+}
+
+#[test]
+fn arcswap_lease_rmw_loses_no_updates() {
+    lease_rmw_loses_no_updates("arcswap", Arc::new(ArcSwapStore::default()));
 }
 
 #[test]

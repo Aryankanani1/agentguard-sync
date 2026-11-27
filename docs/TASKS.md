@@ -14,7 +14,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.2 Data model + pure `apply()` with full unit tests (done 2026-11-27 — `evidence/T1.2.md`)
 - [x] T1.3 Store trait + ArcSwapStore + concurrency stress tests (done 2026-11-27 — `evidence/T1.3.md`)
 - [x] T1.4 HTTP API (create/get/commit/health) + error model + limits (done 2026-11-27 — `evidence/T1.4.md`)
-- [ ] T1.5 Leases + `lease` mode
+- [x] T1.5 Leases + `lease` mode (done 2026-11-27 — `evidence/T1.5.md`)
 - [ ] T1.6 Stats, stale-commit accounting, tracing
 - [ ] T1.7 WAL durability, replay, crash test
 - [ ] T1.8 MutexStore + criterion microbenchmark
@@ -107,8 +107,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.4
 - **Build:** `lease.rs` per `DESIGN.md §6`; routes `POST /records/{id}/lease`, `DELETE /records/{id}/lease/{lease_id}`; `lease`-mode check in store commit.
 - **Done when:**
-  - [ ] Tests: acquire 200; second acquirer 423 with `held_by` and `retry_after_ms`; release 204; release wrong id 404; expired lease taken over (use short TTL, e.g. 50 ms) and `expired` counter increments; `lease` commit with valid lease 200; missing / foreign / expired lease 423 `lease_invalid`.
-  - [ ] Concurrency test: 16 threads each do acquire→RMW→release 200 times with `lease` mode → no lost updates.
+  - [x] Tests: acquire 200; second acquirer 423 with `held_by` and `retry_after_ms`; release 204; release wrong id 404; expired lease taken over (use short TTL, e.g. 50 ms) and `expired` counter increments; `lease` commit with valid lease 200; missing / foreign / expired lease 423 `lease_invalid`.
+  - [x] Concurrency test: 16 threads each do acquire→RMW→release 200 times with `lease` mode → no lost updates.
 - **Evidence:** test output including the concurrency test's final value.
 
 ### T1.6 — Stats, stale accounting, tracing

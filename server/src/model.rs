@@ -212,6 +212,30 @@ pub struct FieldView {
     pub updated_by: String,
 }
 
+/// Body of `POST /records/{id}/lease` (`DESIGN.md §3.5`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeaseRequest {
+    pub agent_id: String,
+    /// 1..=86,400,000 (24 h), ADR-024.
+    pub ttl_ms: u64,
+}
+
+/// 200 body of a granted lease. `expires_at_ms` is wall-clock, for display only.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeaseResponse {
+    pub lease_id: String,
+    pub expires_at_ms: u64,
+}
+
+/// 423 `locked` body: the `§3.7` fields plus who holds the lease and for how long.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LockedBody {
+    pub error: ErrorCode,
+    pub message: String,
+    pub held_by: String,
+    pub retry_after_ms: u64,
+}
+
 /// Body of every error except 409 `version_conflict` (`DESIGN.md §3.7`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ErrorBody {

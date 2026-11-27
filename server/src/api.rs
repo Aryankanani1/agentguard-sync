@@ -5,23 +5,27 @@
 use crate::apply::{Rejection, validate_create};
 use crate::model::{
     CommitRequest, CommitResponse, ConflictResponse, CreateRecordRequest, CreateRecordResponse,
-    ErrorBody, ErrorCode, Field, FieldView, Mode, RecordView, Value,
+    ErrorBody, ErrorCode, Field, FieldView, LeaseRequest, LeaseResponse, LockedBody, RecordView,
+    Value,
 };
 use crate::store::{Store, StoreError};
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// NFR-SEC-03: bodies above this are refused while buffering, before parsing.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
 pub const DEFAULT_LOG_TAIL: usize = 20;
 pub const MAX_LOG_TAIL: usize = 1000;
+/// Longest lease a client may ask for (ADR-024).
+pub const MAX_LEASE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// Shared by every handler. Cloning it clones `Arc`s only.
 #[derive(Clone)]
@@ -41,6 +45,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/records", post(create_record))
         .route("/records/{id}", get(get_record))
         .route("/records/{id}/commit", post(commit))
+        .route("/records/{id}/lease", post(acquire_lease))
+        .route("/records/{id}/lease/{lease_id}", delete(release_lease))
         .fallback(unknown_route)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(state)
@@ -134,12 +140,6 @@ async fn commit(
     Path(id): Path<String>,
     AppJson(req): AppJson<CommitRequest>,
 ) -> Result<Json<CommitResponse>, ApiError> {
-    if req.mode == Mode::Lease {
-        // ADR-023: there is no lease table before T1.5, so no lease can be valid.
-        return Err(ApiError::LeaseInvalid(
-            "lease mode needs a valid lease; leases are not available yet (T1.5)".into(),
-        ));
-    }
     let incarnation = st.store.incarnation();
     let done = st
         .store
@@ -152,6 +152,46 @@ async fn commit(
         field_versions: done.field_versions,
         stale: done.stale,
     }))
+}
+
+async fn acquire_lease(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    AppJson(req): AppJson<LeaseRequest>,
+) -> Result<Json<LeaseResponse>, ApiError> {
+    if req.agent_id.is_empty() {
+        return Err(ApiError::BadRequest("agent_id must not be empty".into()));
+    }
+    if !(1..=MAX_LEASE_TTL_MS).contains(&req.ttl_ms) {
+        return Err(ApiError::BadRequest(format!(
+            "ttl_ms is {}; it must be 1..={MAX_LEASE_TTL_MS}",
+            req.ttl_ms
+        )));
+    }
+    let incarnation = st.store.incarnation();
+    let grant = st
+        .store
+        .acquire_lease(&id, &req.agent_id, Duration::from_millis(req.ttl_ms))
+        .map_err(|e| ApiError::from_store(e, incarnation))?;
+    // Wall clock for display only; expiry itself uses the monotonic clock.
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    Ok(Json(LeaseResponse {
+        lease_id: grant.lease_id,
+        expires_at_ms: now_ms + req.ttl_ms,
+    }))
+}
+
+async fn release_lease(
+    State(st): State<AppState>,
+    Path((id, lease_id)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let incarnation = st.store.incarnation();
+    st.store
+        .release_lease(&id, &lease_id)
+        .map_err(|e| ApiError::from_store(e, incarnation))?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn unknown_route() -> ApiError {
@@ -191,6 +231,11 @@ pub enum ApiError {
     AlreadyExists(String),
     Conflict(ConflictResponse),
     PayloadTooLarge(String),
+    Locked {
+        held_by: String,
+        retry_after_ms: u64,
+        message: String,
+    },
     LeaseInvalid(String),
 }
 
@@ -213,6 +258,17 @@ impl ApiError {
             StoreError::Rejected(Rejection::BadRequest(m)) => Self::BadRequest(m),
             StoreError::Rejected(Rejection::KindMismatch(m)) => Self::KindMismatch(m),
             StoreError::Rejected(Rejection::PayloadTooLarge(m)) => Self::PayloadTooLarge(m),
+            StoreError::Locked {
+                ref held_by,
+                retry_after,
+            } => Self::Locked {
+                held_by: held_by.clone(),
+                // Round up so a client that waits this long finds the lease expired.
+                retry_after_ms: retry_after.as_nanos().div_ceil(1_000_000).max(1) as u64,
+                message: e.to_string(),
+            },
+            StoreError::LeaseInvalid(m) => Self::LeaseInvalid(m),
+            StoreError::LeaseNotFound(m) => Self::NotFound(m),
         }
     }
 }
@@ -221,6 +277,19 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, error, message) = match self {
             Self::Conflict(body) => return (StatusCode::CONFLICT, Json(body)).into_response(),
+            Self::Locked {
+                held_by,
+                retry_after_ms,
+                message,
+            } => {
+                let body = LockedBody {
+                    error: ErrorCode::Locked,
+                    message,
+                    held_by,
+                    retry_after_ms,
+                };
+                return (StatusCode::LOCKED, Json(body)).into_response();
+            }
             Self::BadRequest(m) => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m),
             Self::KindMismatch(m) => (StatusCode::BAD_REQUEST, ErrorCode::KindMismatch, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, ErrorCode::NotFound, m),

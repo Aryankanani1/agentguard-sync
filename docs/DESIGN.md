@@ -158,7 +158,8 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 
 `POST /records/{id}/lease` `{ "agent_id": "billing-1", "ttl_ms": 120000 }`
 - `200` → `{ "lease_id": "l-7f3a…", "expires_at_ms": 1767225600123 }`
-- `423 locked` → `{ "error": "locked", "held_by": "email-0", "retry_after_ms": 4200 }`
+- `423 locked` → `{ "error": "locked", "message": "...", "held_by": "email-0", "retry_after_ms": 4200 }` (`retry_after_ms` rounded up, ≥ 1)
+- `400 bad_request` if `agent_id` is empty or `ttl_ms` is outside 1..=86,400,000 (ADR-024)
 - `404 not_found`
 
 `DELETE /records/{id}/lease/{lease_id}` → `204` | `404 not_found` (unknown or already expired).
