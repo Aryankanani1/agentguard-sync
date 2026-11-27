@@ -91,12 +91,13 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Evidence:** full `make stress` output (EVIDENCE lines from all 5 rounds), timing of the append test.
 
 ### T1.4 — HTTP API
-- **Covers:** FR-S01, FR-S02, FR-S03, FR-S04 (except lease), FR-S08, FR-S15, FR-S17, FR-S18, NFR-SEC-01, NFR-SEC-03, NFR-MAINT-02
+- **Covers:** FR-S01, FR-S02, FR-S03, FR-S04 (except lease), FR-S08, FR-S15, FR-S17, FR-S18, FR-S21 (wire format), NFR-SEC-01, NFR-SEC-03, NFR-MAINT-02
 - **Depends on:** T1.3
 - **Build:** `api.rs` with axum 0.8 routes `GET /health`, `POST /records`, `GET /records/{id}` (with `fields`, `log_tail`), `POST /records/{id}/commit`; error mapping per `DESIGN.md §3.7`; `tower-http` body limit 256 KiB; `main.rs` CLI with `--addr` (default `127.0.0.1:8080`) and `--store`.
 - **Done when:**
   - [ ] Integration tests (`tests/http_api.rs`, using `tower::ServiceExt::oneshot` on `build_router`) for: create 201 / 409; get 200 / 404 / field filter / log_tail; commit 200 in each non-lease mode; 409 body has all FR-S08 fields; every error code in §3.7 except lease ones.
   - [ ] `grep -rn "unwrap()\|expect(" server/src` shows only test code or commented startup uses (NFR-MAINT-02).
+  - [ ] Create, GET, commit-200 and 409 bodies carry `incarnation` (ADR-021); a commit with another incarnation gets 409 `@incarnation`.
   - [ ] Manual check: server running, `curl` transcript showing a create, a successful commit, and a 409 with its body.
   - [ ] `make verify` green.
 - **Evidence:** test output; curl transcript (commands + responses).
@@ -116,7 +117,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Build:** `stats.rs` (atomics only), `GET /stats` per `DESIGN.md §3.6`, `POST /admin/reset` behind `--enable-admin`, `tracing` spans per request (request id, record id, mode, outcome), `--log-json`.
 - **Done when:**
   - [ ] Test: after a scripted sequence (k commits per mode, c conflicts, s stale LWW commits), `/stats` matches exactly.
-  - [ ] Test: `/admin/reset` returns 404 without the flag; with it, clears records, leases, counters.
+  - [ ] Test: `/admin/reset` returns 404 without the flag; with it, clears records, leases, counters, and starts a new incarnation (ADR-021).
   - [ ] Sample log lines show request spans.
 - **Evidence:** test output; one `/stats` JSON; 3 sample log lines.
 
@@ -132,6 +133,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
   - [ ] SIGTERM → exit code 0, log flushed.
   - [ ] Write-error test (injected failing writer, ADR-020): after a log write error, commits return 503 `storage_unavailable` without changing state, and GET still returns 200.
   - [ ] Replay timing for 1,000,000 generated lines recorded (target < 10 s, SHOULD).
+  - [ ] Restart test: the new incarnation = largest in the log + 1, and its `start` line is fsynced before the server answers `/health` (ADR-021). Writer runs on a dedicated OS thread with one fsync per batch (ADR-022).
 - **Evidence:** test output; crash test output for fsync ×3 and async ×1; replay timing.
 
 ### T1.8 — MutexStore + microbenchmark
@@ -188,7 +190,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.3
 - **Build:** sealed `Strategy` interface + six implementations per `DESIGN.md §10`; `RetryPolicy` (max 6 attempts, jitter 0–10 ms scaled).
 - **Done when:**
-  - [ ] Unit tests with a fake `ApiClient`: S3/S4 re-GET and full-regenerate on 409; S5 does **no** GET and **no** full regenerate on 409, only rebase, and resubmits with updated versions; S2 polls on 423 and always releases (also on exception); S1 never retries; always-409 fake → task fails after 6 attempts; S0 never runs two tasks at once (concurrency assertion).
+  - [ ] Unit tests with a fake `ApiClient`: S3/S4 re-GET and full-regenerate on 409; S5 does **no** GET and **no** full regenerate on 409, only rebase, and resubmits with updated versions — except for a 409 with `*` or `@incarnation`, where it re-GETs and regenerates (ADR-021); `ApiClient` retries 429/503 with exponential backoff and full jitter, honouring `Retry-After` (ADR-022); S2 polls on 423 and always releases (also on exception); S1 never retries; always-409 fake → task fails after 6 attempts; S0 never runs two tasks at once (concurrency assertion).
 - **Evidence:** test output; one event-log excerpt per strategy from the fake runs.
 
 ### T2.5 — Runner, ledger, metrics, invariants, outputs, CLI
@@ -308,7 +310,7 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T2.6
 - **Build:** server per `DESIGN.md §16.1` (S32); Java `VersionedRecordCache`, conditional GET in `ApiClient`, `--client-cache-size` per §16.2 (S33).
 - **Done when:**
-  - [ ] Rust tests: `ETag` on every 200; exact, list, `W/`-prefixed and `*` matches → 304 with `ETag` and empty body; non-matching → 200; after a commit the old ETag → 200 with the new ETag.
+  - [ ] Rust tests: `ETag` = `"<incarnation>.<record_version>"` on every 200; exact, list, `W/`-prefixed and `*` matches → 304 with `ETag` and empty body; non-matching → 200; after a commit the old ETag → 200 with the new ETag.
   - [ ] curl transcript: 200 → 304 → commit → 200.
   - [ ] Java tests: LRU evicts the least recently used entry at capacity; `get` refreshes recency; 16 virtual threads with no lost or corrupt entries; no `synchronized`.
   - [ ] Integration test: the second GET of an unchanged record is a 304 and returns the cached body.

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft 0.2** (2026-11-27) — review decisions in ADR-020 |
+| Status | **Draft 0.3** (2026-11-27) — review decisions in ADR-020, ADR-021 |
 | Implements | FR-D04, `DESIGN.md §16.6` |
 | Detail lives in | `DESIGN.md` (API, algorithms, layouts) — this document is the map, not the manual |
 | Numbers | Targets cite their NFR ID. Measured numbers are added only from `results/` or `evidence/` as the tasks that measure them finish (T1.7, T1.9, T3.2, T4.1, T4.4). Anything else says "not measured yet". |
@@ -245,7 +245,8 @@ sequenceDiagram
     Note over S: kill -9 — all memory lost
     S->>D: on restart read every line
     Note over S: group by record, sort by version, stop at the first gap
-    Note over S: rebuild snapshots, then GET /health returns ok
+    Note over S: rebuild snapshots, write start line (incarnation = max + 1), fsync
+    Note over S: GET /health returns ok; old versions now get 409 @incarnation
 ```
 
 ---
@@ -272,7 +273,7 @@ sequenceDiagram
 
 | Failure | Expected behaviour | What the client sees | How observed |
 |---|---|---|---|
-| Node process killed (`kill -9`) | Memory lost; on restart, replay `commits.log` (gap rule) | Connection errors until restart; `fsync`: every acknowledged commit present; `async`: ≤ 10 ms of commits lost | Planned: `scripts/crash_test.sh` (T1.7) |
+| Node process killed (`kill -9`) | Memory lost; on restart, replay `commits.log` (gap rule), then start a new incarnation (ADR-021) | Connection errors until restart; `fsync`: every acknowledged commit present; `async`: ≤ 10 ms of commits lost; every agent re-reads once (409 `@incarnation`) | Planned: `scripts/crash_test.sh` (T1.7) |
 | Power loss / OS crash | Not covered: `kill -9` keeps the OS page cache | — | Not tested (`DESIGN.md §15`) |
 | Node down, cluster lab | Router marks it down after 3 failed health checks (500 ms interval, 200 ms timeout) | 503 `node_unavailable` for its records; other records keep working | Planned: T4.4 demo |
 | Router crash | Stateless; restart it | Connection refused; no data lost | Not tested |
@@ -289,6 +290,7 @@ sequenceDiagram
 
 - **Per record, linearizable on its owner node.** Every commit is validated against the exact snapshot it replaces, installed by one atomic pointer swap. Reads see one whole snapshot, never a mix of two commits (FR-S02).
 - **Visibility before durability.** A commit is visible to readers right after the swap, before the log line is fsynced. After a crash, a reader may have seen a commit that is gone; acknowledged commits are never lost in `fsync` mode (`DESIGN.md §7`).
+- **Versions are valid only within one incarnation (ADR-021).** Because a commit is visible before it is durable, a crash can erase a commit someone already saw, and its version numbers get reused. Each restart (and reset) starts a new incarnation; commits that carry an older one are rejected with 409 `@incarnation`, so no client can build on a version that no longer exists. The node itself is the single source of truth: memory while it runs, `commits.log` after a crash.
 - **Across records:** no ordering or transaction guarantees.
 - **During a partition or node failure: consistency over availability (CP).** The router returns 503 rather than send a record's request to another node, which would create two diverging copies (the round-robin negative control, FR-R04, shows this).
 - **Known gap:** the lease check runs before the compare-and-swap, not inside it (fencing-token problem, `DESIGN.md §6`). Acceptable for the S2 baseline because the TTL is many orders of magnitude longer than the window.
@@ -346,4 +348,5 @@ How to read it once filled: if one node handles far more commits/s than the agen
 | Q4 | One very hot record | Future work; the 1-record benchmark case is the worst case on purpose |
 | Q5 | Lease fencing gap | Stays a documented gap of the S2 baseline |
 | Q6 | Stale reads from another node | Not possible without replication; revisit only with replication |
+| — | Version numbers reused after a crash (found in review) | Incarnation number in every versioned response and in commits (ADR-021) |
 | — | Outbox pattern + Kafka | Documented in §9 only. It keeps *other* systems in sync with us; it cannot give consistency and availability together (CAP still applies), and the write path must stay synchronous so agents get 200/409 at once |

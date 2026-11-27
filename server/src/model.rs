@@ -112,6 +112,9 @@ pub struct CommitRequest {
     pub agent_id: String,
     pub task_id: String,
     pub mode: Mode,
+    /// The incarnation the agent's versions come from (ADR-021). Checked in
+    /// `record` and `field` mode; makes a read set stale in the other modes.
+    pub incarnation: u64,
     /// Required in `record` mode, ignored otherwise.
     #[serde(default)]
     pub expected_record_version: Option<u64>,
@@ -130,6 +133,7 @@ pub struct CommitRequest {
 pub struct CommitResponse {
     pub committed: bool,
     pub record_version: u64,
+    pub incarnation: u64,
     pub field_versions: BTreeMap<String, u64>,
     pub stale: bool,
 }
@@ -140,12 +144,14 @@ pub struct ConflictResponse {
     pub committed: bool,
     pub error: ErrorCode,
     pub record_version: u64,
+    pub incarnation: u64,
     pub conflicts: Vec<ConflictEntry>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConflictEntry {
-    /// Field name, or `"*"` for the whole record in `record` mode.
+    /// Field name, `"*"` for the whole record in `record` mode, or
+    /// `"@incarnation"` when the commit came from another incarnation (ADR-021).
     pub field: String,
     pub expected_version: u64,
     pub current_version: u64,
@@ -193,6 +199,7 @@ mod tests {
       "agent_id": "email-0",
       "task_id": "email-0/3",
       "mode": "field",
+      "incarnation": 3,
       "expected_record_version": null,
       "lease_id": null,
       "read_set": { "name": 1, "tier": 4, "balance": 9 },
@@ -203,12 +210,12 @@ mod tests {
     }"#;
 
     /// `DESIGN.md §3.4` "200 committed" example, verbatim.
-    const COMMIT_RESPONSE: &str = r#"{ "committed": true, "record_version": 18,
+    const COMMIT_RESPONSE: &str = r#"{ "committed": true, "record_version": 18, "incarnation": 3,
       "field_versions": { "last_email_draft": 3, "notes": 32 },
       "stale": false }"#;
 
     /// `DESIGN.md §3.4` "409 version_conflict" example, verbatim.
-    const CONFLICT_RESPONSE: &str = r#"{ "committed": false, "error": "version_conflict", "record_version": 18,
+    const CONFLICT_RESPONSE: &str = r#"{ "committed": false, "error": "version_conflict", "record_version": 18, "incarnation": 3,
       "conflicts": [
         { "field": "tier", "expected_version": 4, "current_version": 5,
           "current_value": "platinum", "updated_by": "tier-0" }
@@ -227,6 +234,7 @@ mod tests {
         let req: CommitRequest = round_trip(COMMIT_REQUEST);
         assert_eq!(req.agent_id, "email-0");
         assert_eq!(req.mode, Mode::Field);
+        assert_eq!(req.incarnation, 3);
         assert_eq!(req.expected_record_version, None);
         assert_eq!(req.lease_id, None);
         assert_eq!(req.read_set.get("tier"), Some(&4));
@@ -250,6 +258,7 @@ mod tests {
     fn commit_response_round_trips_design_example() {
         let resp: CommitResponse = round_trip(COMMIT_RESPONSE);
         assert!(resp.committed);
+        assert_eq!(resp.incarnation, 3);
         assert_eq!(resp.field_versions.get("notes"), Some(&32));
         assert!(!resp.stale);
     }
@@ -258,6 +267,7 @@ mod tests {
     fn conflict_response_round_trips_design_example() {
         let resp: ConflictResponse = round_trip(CONFLICT_RESPONSE);
         assert!(!resp.committed);
+        assert_eq!(resp.incarnation, 3);
         assert_eq!(resp.error, ErrorCode::VersionConflict);
         assert_eq!(resp.conflicts[0].current_value, Some(json!("platinum")));
         assert_eq!(resp.conflicts[0].updated_by.as_deref(), Some("tier-0"));
@@ -315,12 +325,20 @@ mod tests {
 
     #[test]
     fn optional_request_parts_default_to_absent() {
-        let text = r#"{ "agent_id": "notes-4", "task_id": "notes-4/0", "mode": "unchecked",
+        let text = r#"{ "agent_id": "notes-4", "task_id": "notes-4/0", "mode": "unchecked", "incarnation": 1,
                         "ops": [ { "op": "append", "field": "notes", "value": "hi" } ] }"#;
         let req: CommitRequest = serde_json::from_str(text).unwrap();
         assert_eq!(req.expected_record_version, None);
         assert_eq!(req.lease_id, None);
         assert!(req.read_set.is_empty());
+    }
+
+    #[test]
+    fn commit_request_without_incarnation_is_rejected() {
+        // ADR-021: every commit must say which incarnation its versions come from.
+        let text = r#"{ "agent_id": "a", "task_id": "a/0", "mode": "field",
+                        "ops": [ { "op": "append", "field": "notes", "value": "hi" } ] }"#;
+        assert!(serde_json::from_str::<CommitRequest>(text).is_err());
     }
 
     #[test]

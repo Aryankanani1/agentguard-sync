@@ -167,3 +167,22 @@ Template:
   7. **Outbox / Kafka:** documentation only (`docs/HLD.md §9`). A change feed (relay tailing `commits.log` → Kafka, key = record id, event id = record id + record version) adds no new guarantees to the store; Kafka as a replicated log would give availability but is replication (NG-01) and would add a broker round trip to every commit. Neither is built.
 - Consequences: One new error code (`model.rs` `ErrorCode::StorageUnavailable`, test `error_codes_match_design_section_3_7`). A commit swapped in at the moment of a write error has an unknown outcome in `fsync` mode (same class as NG-12).
 - Evidence: `docs/HLD.md` draft 0.2; T1.7 write-error test when built.
+
+## ADR-021 — Incarnation number: versions are valid only within one incarnation
+- Date / Status: 2026-11-27 / Accepted (owner chose option A)
+- Context: A commit is visible as soon as its CAS succeeds, before its log line is durable (visibility before durability, `DESIGN.md §7`). If the node crashes (or the log can't be written, ADR-020) such a commit is gone after restart, and its record and field **version numbers are reused** by later commits with different values. A client that saw the lost version could then pass validation with a stale read set (e.g. `read_set {balance: 10}` matching a *new* v10), breaking FR-S07; a cached ETag `"18"` could get a wrong 304. Options: (A) an incarnation number that invalidates every client-held version after a restart; (B) readers see only durable snapshots (two pointers per record) — does not cover `async` mode and the 409 body would still leak non-durable values; (C) document only.
+- Decision: (A). A node-wide `incarnation: u64` = largest incarnation in the log + 1, written as a `start` line and fsynced before serving; random 63-bit with `--durability none`; reset starts a new one. Create, GET, commit-200 and 409 bodies carry it; commits must send it. In `record`/`field` mode a different incarnation → 409 with exactly one entry `@incarnation` (expected = sent, current = node's), no values. In `unchecked`/`lease` mode it is not checked, but a non-empty read set from another incarnation counts as stale. `apply()` takes the incarnation as an argument and stays pure. ETag = `"<incarnation>.<record_version>"`. S5 re-reads (no rebase) on `@incarnation` or `*`. New FR-S21.
+- Consequences: Wire format change (`DESIGN.md §2, §3.2–3.4, §4, §7, §10, §16.1`, same commit). After every restart or reset, each in-flight agent re-reads once. Record/field version arithmetic (invariant I4) is unchanged within an incarnation. The same idea as Kafka's leader epoch or Raft's term.
+- Evidence: `apply` tests `old_incarnation_*`; T1.4/T1.6/T1.7 tests when built.
+
+## ADR-022 — LLD review decisions
+- Date / Status: 2026-11-27 / Accepted (owner, review of `docs/LLD.md` draft 0.1)
+- Decision:
+  1. **L1:** the commit-log writer runs on a **dedicated OS thread** (not a tokio task): `write`/`fsync` block; one fsync per batch of queued lines (group commit) before the acks (`DESIGN.md §7`).
+  2. **L2:** keep `DashMap` for the record index; the lock-free claim stays limited to the per-record commit path.
+  3. **L3:** log fields grow without bound — accepted for the benchmark, listed as a limitation (long-term memory features are NG-14).
+  4. **L4:** the Java event log is one `BufferedWriter` behind a `ReentrantLock`.
+  5. **L5:** `MutexStore` keeps one `Mutex` per record (fair comparison with `ArcSwapStore`).
+  6. **Client retries of 429/503:** the Java `ApiClient` retries them with exponential backoff and full jitter, honouring `Retry-After` — safe because the server refused before applying anything (unlike a lost 200, NG-12).
+- Consequences: `DESIGN.md §7` writer text changed; T1.7 and T2.4 "Done when" lists gained the items.
+- Evidence: `docs/LLD.md` draft 0.2.

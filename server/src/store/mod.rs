@@ -24,6 +24,8 @@ pub trait Store: Send + Sync {
     fn reset(&self);
     /// Commits that lost the race and were re-validated. Moves to `stats.rs` in T1.6.
     fn cas_retries(&self) -> u64;
+    /// The node's current incarnation (ADR-021); `reset` starts a new one.
+    fn incarnation(&self) -> u64;
 }
 
 /// A successful commit.

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft 0.1 for discussion** (2026-11-27) |
+| Status | **Draft 0.2** (2026-11-27) — review decisions in ADR-021, ADR-022 |
 | Builds on | `docs/HLD.md` (boxes and flows), `DESIGN.md` (wire formats and algorithms — still the source of truth) |
 | Scope | Modules, data structures, storage choice, caching, the threading model in Rust and Java, error handling, tests |
 | Built so far | `model.rs`, `apply.rs`, `store/` (T1.1–T1.3). Everything else is the plan and says so. |
@@ -59,7 +59,8 @@ struct Snapshot { record_version: u64, fields: imbl::OrdMap<String, Field> }  //
 | `Value` as an enum, not `kind` + `value` | A log can't hold a scalar; invalid states can't be built | A `match` wherever the kind matters |
 | `Arc<str>` for `updated_by` | One allocation per commit, shared by every field it touches | — |
 | `serde_json::Value` for scalars | Agents store strings, numbers, objects; no schema | Size checked by serializing (16 KiB limit) |
-| Absent field = version 0 (`Snapshot::version_of`, line 67) | "Create with `expected_version: 0`" works with the same check as an update | — |
+| Absent field = version 0 (`Snapshot::version_of`) | "Create with `expected_version: 0`" works with the same check as an update | — |
+| Node-wide `incarnation: u64`, passed to `apply()` (ADR-021) | Versions are only valid within one incarnation; keeps `apply()` pure and `Snapshot` unchanged | Every agent re-reads once after a restart |
 
 ### 2.2 The record index (`server/src/store/arcswap.rs:21-23`)
 
@@ -139,7 +140,7 @@ flowchart LR
     H3 --> ST
     H1 -->|"log line (+ ack channel)"| Q["mpsc queue"]
     H2 --> Q
-    Q --> W["WAL writer<br/>dedicated OS thread<br/>(proposal L1)"]
+    Q --> W["WAL writer<br/>dedicated OS thread<br/>one fsync per batch (ADR-022)"]
     W --> F[("commits.log")]
     W -.->|"fsync mode: ack when durable"| H1
 ```
@@ -179,7 +180,8 @@ flowchart LR
 | HTTP | One shared `java.net.http.HttpClient` | Thread-safe, pools connections |
 | Randomness | A new `SplittableRandom` per LLM call, seeded from `(seed, agent, task, kind, attempt)` | No shared RNG: no contention, and every strategy gets identical draws (NFR-REP-01/02) |
 | Ledger, metrics | `ConcurrentLinkedQueue` / `LongAdder` | Many writers, read once at the end |
-| Event log (JSONL) | One `BufferedWriter` behind a `ReentrantLock` (proposal L4) | Simple; lines never interleave |
+| Event log (JSONL) | One `BufferedWriter` behind a `ReentrantLock` (ADR-022) | Simple; lines never interleave |
+| Retries of 429 / 503 | Exponential backoff with full jitter, honouring `Retry-After` (ADR-022) | Safe: the server refused before applying anything. Spreads out retry waves |
 | Client cache | `LinkedHashMap` + `ReentrantLock` | `LinkedHashMap` in access order mutates on `get`, so even reads need the lock |
 
 ---
@@ -192,7 +194,7 @@ apply.rs: Rejection ──► store: StoreError ──► api.rs: one mapping to
 
 | Error | Status / code |
 |---|---|
-| `Rejection::Conflict` | 409 `version_conflict` (`ConflictResponse` body) |
+| `Rejection::Conflict` | 409 `version_conflict` (`ConflictResponse` body; one `@incarnation` entry if the incarnation differs, ADR-021) |
 | `Rejection::BadRequest` | 400 `bad_request` |
 | `Rejection::KindMismatch` | 400 `kind_mismatch` |
 | `Rejection::PayloadTooLarge` | 413 `payload_too_large` |
@@ -232,10 +234,28 @@ apply.rs: Rejection ──► store: StoreError ──► api.rs: one mapping to
 
 ---
 
-## 10. Open LLD questions for our discussion
+## 10. Review decisions (ADR-022)
 
-1. **L1 — Where the commit-log writer runs.** `DESIGN.md §7` says "one tokio task". But `write` and especially `fsync` are blocking system calls, and a blocked tokio worker stalls every request on it. *Recommend:* a dedicated OS thread that receives from the channel, batches lines, fsyncs once per batch, and sends the acks (group commit). Needs an ADR and a one-line change in `DESIGN.md §7`.
-2. **L2 — Index type.** Keep `DashMap` (short sharded locks on lookup) or move to a lock-free map? *Recommend:* keep it — lookups are tiny next to a commit, and we describe the scope honestly.
-3. **L3 — Unbounded log fields.** `notes` grows forever (no truncation; long-term memory features are NG-14), and so do memory and replay time. *Recommend:* accept for the benchmark; note it as a limitation.
-4. **L4 — Java event log writer.** Lock-guarded `BufferedWriter` vs a queue drained by one writer thread. *Recommend:* the lock (simpler; contention is low).
-5. **L5 — `MutexStore` granularity (T1.8).** One `Mutex` per record (as specified) is the fair comparison with `ArcSwapStore`. *Recommend:* keep as specified.
+| # | Question | Decision |
+|---|---|---|
+| L1 | Where the commit-log writer runs | A dedicated OS thread; one fsync per batch of queued lines (group commit) |
+| L2 | Index type | Keep `DashMap`; "lock-free" only for the per-record commit path |
+| L3 | Log fields grow forever | Accepted for the benchmark; listed as a limitation (NG-14) |
+| L4 | Java event log | One `BufferedWriter` behind a `ReentrantLock` |
+| L5 | `MutexStore` granularity | One `Mutex` per record |
+| — | Client retries of 429/503 | Exponential backoff with full jitter, honouring `Retry-After` |
+| — | Version reuse after a crash (ADR-021) | Incarnation number; `apply(cur, req, incarnation)` |
+
+---
+
+## 11. Hot keys, stampedes and the source of truth
+
+**Hot reads** (many GETs of one record) are cheap: a read takes a reference to the current immutable snapshot — no lock, no copy, never blocks a writer.
+
+**Hot writes** (many agents committing to one record) are the real problem and the benchmark's 1-record case on purpose. A record is the unit of atomicity, so its writes must be ordered in one place — its atomic pointer. We make conflicts cheaper rather than impossible: per-field versions (disjoint writers don't conflict), appends never conflict, rebase instead of regenerate, at most 6 attempts with jitter (FR-C07).
+
+**Spreading keys over nodes:** many keys — yes, the consistent-hash router (T4.4). One key — no: splitting a record over several stores breaks single-record atomicity unless we add distributed transactions or consensus (NG-01, NG-02). The exception is commutative operations: a pure counter can be split into shards (`balance#0..#3`, write to any shard, read = sum) because additions never conflict — the same reason appends never conflict. Our read-modify-write documents need the exact version the agent read, so that does not apply to them.
+
+**Cache stampede:** the classic one (a popular cached item expires and every client hits the database at once) cannot happen: the server has no expiring cache — the in-memory store is the data — and the client cache never expires on a timer; it revalidates with an ETag each time. The cousin we do have is a **retry wave**: one commit lands on a hot record and every other agent gets a 409 at the same moment, or a node restarts and every client returns at once. Defences: random jitter and the 6-attempt cap (FR-C07), `Retry-After` on 429/503 with backoff and full jitter (ADR-022), and rebase making each retry cheaper.
+
+**Who holds the truth:** the record's owner node — its current in-memory snapshot while it runs, `commits.log` after a crash. Agents, the client cache and the ledger hold copies or claims (versions) that the server checks; the router holds no data; there are no replicas. Versions identify which truth a client saw, and the incarnation (ADR-021) makes sure versions from before a crash are never mistaken for current ones.

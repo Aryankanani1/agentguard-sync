@@ -14,6 +14,10 @@ pub const MAX_FIELD_NAME_LEN: usize = 64;
 pub const MAX_SCALAR_BYTES: usize = 16 * 1024;
 pub const MAX_LOG_ITEM_BYTES: usize = 4 * 1024;
 
+/// Conflict-entry name for "your versions come from another incarnation" (ADR-021).
+/// Field names start with `a-z`, so it can't collide with a real field.
+pub const INCARNATION_FIELD: &str = "@incarnation";
+
 /// A commit that passed validation, ready to be installed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Applied {
@@ -41,9 +45,25 @@ pub enum Rejection {
     PayloadTooLarge(String),
 }
 
-/// Validate `req` against `cur` and build the next snapshot.
-pub fn apply(cur: &Snapshot, req: &CommitRequest) -> Result<Applied, Rejection> {
+/// Validate `req` against `cur` and build the next snapshot. `incarnation` is
+/// the node's current incarnation (ADR-021); passing it in keeps `apply` pure.
+pub fn apply(cur: &Snapshot, req: &CommitRequest, incarnation: u64) -> Result<Applied, Rejection> {
     check_request(req)?;
+    let checked = matches!(req.mode, Mode::Record | Mode::Field);
+    if checked && req.incarnation != incarnation {
+        // The caller's versions belong to an earlier incarnation and may have been
+        // reused since: none of them can be compared, so this is the only entry.
+        return Err(Rejection::Conflict {
+            record_version: cur.record_version,
+            conflicts: vec![ConflictEntry {
+                field: INCARNATION_FIELD.into(),
+                expected_version: req.incarnation,
+                current_version: incarnation,
+                current_value: None,
+                updated_by: None,
+            }],
+        });
+    }
     check_kinds(cur, &req.ops)?;
 
     let conflicts = find_conflicts(cur, req);
@@ -53,7 +73,9 @@ pub fn apply(cur: &Snapshot, req: &CommitRequest) -> Result<Applied, Rejection> 
             conflicts,
         });
     }
-    let stale = req.read_set.iter().any(|(f, v)| cur.version_of(f) != *v);
+    let stale = !req.read_set.is_empty()
+        && (req.incarnation != incarnation
+            || req.read_set.iter().any(|(f, v)| cur.version_of(f) != *v));
 
     let by: Arc<str> = req.agent_id.as_str().into();
     let mut next = cur.clone(); // cheap: persistent map, shared structure (ADR-004)

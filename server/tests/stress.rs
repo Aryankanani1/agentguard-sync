@@ -43,11 +43,18 @@ fn seed(store: &dyn Store) {
     store.create("c1", f).unwrap();
 }
 
-fn request(agent: u64, mode: Mode, read_set: &[(&str, u64)], ops: Vec<Op>) -> CommitRequest {
+fn request(
+    inc: u64,
+    agent: u64,
+    mode: Mode,
+    read_set: &[(&str, u64)],
+    ops: Vec<Op>,
+) -> CommitRequest {
     CommitRequest {
         agent_id: format!("agent-{agent}"),
         task_id: format!("agent-{agent}/0"),
         mode,
+        incarnation: inc,
         expected_record_version: None,
         lease_id: None,
         read_set: read_set
@@ -96,7 +103,13 @@ fn field_mode_rmw_loses_no_updates(name: &str, store: Arc<dyn Store>) {
                 };
                 match s.commit(
                     "c1",
-                    &request(t, Mode::Field, &[("balance", ver)], vec![op]),
+                    &request(
+                        s.incarnation(),
+                        t,
+                        Mode::Field,
+                        &[("balance", ver)],
+                        vec![op],
+                    ),
                 ) {
                     Ok(_) => break,
                     Err(StoreError::Rejected(Rejection::Conflict { .. })) => {
@@ -130,8 +143,11 @@ fn unchecked_mode_loses_updates(name: &str, store: Arc<dyn Store>) {
                 expected_version: 0,
                 value: json!(bal + 1),
             };
-            s.commit("c1", &request(t, Mode::Unchecked, &[], vec![op]))
-                .unwrap();
+            s.commit(
+                "c1",
+                &request(s.incarnation(), t, Mode::Unchecked, &[], vec![op]),
+            )
+            .unwrap();
         }
     });
     let (bal, _) = balance(&store.get("c1").unwrap());
@@ -157,8 +173,11 @@ fn appends_never_conflict(name: &str, store: Arc<dyn Store>) {
                 field: "notes".into(),
                 value: format!("{t}-{i}"),
             };
-            s.commit("c1", &request(t, Mode::Field, &[], vec![op]))
-                .expect("appends must not conflict");
+            s.commit(
+                "c1",
+                &request(s.incarnation(), t, Mode::Field, &[], vec![op]),
+            )
+            .expect("appends must not conflict");
         }
     });
     let elapsed = start.elapsed();
@@ -196,14 +215,26 @@ fn stale_read_set_is_rejected(name: &str, store: Arc<dyn Store>) {
         value: json!("111"),
     };
     store
-        .commit("c1", &request(1, Mode::Field, &[], vec![change_phone]))
+        .commit(
+            "c1",
+            &request(store.incarnation(), 1, Mode::Field, &[], vec![change_phone]),
+        )
         .unwrap();
     let draft = Op::Set {
         field: "last_email_draft".into(),
         expected_version: 0,
         value: json!("hi"),
     };
-    match store.commit("c1", &request(2, Mode::Field, &[("phone", 1)], vec![draft])) {
+    match store.commit(
+        "c1",
+        &request(
+            store.incarnation(),
+            2,
+            Mode::Field,
+            &[("phone", 1)],
+            vec![draft],
+        ),
+    ) {
         Err(StoreError::Rejected(Rejection::Conflict { conflicts, .. })) => {
             assert_eq!(conflicts.len(), 1);
             assert_eq!(

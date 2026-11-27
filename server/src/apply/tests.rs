@@ -1,9 +1,16 @@
-//! One test per branch of `apply()` (TASKS.md T1.2, NFR-COR-06).
+//! One test per branch of `run()` (TASKS.md T1.2, NFR-COR-06).
 
 use super::*;
 use crate::model::{CommitRequest, ConflictEntry, Field, Mode, Op, Snapshot, Value};
 use serde_json::json;
 use std::collections::BTreeMap;
+
+/// The node's current incarnation in these tests (ADR-021).
+const INC: u64 = 3;
+
+fn run(cur: &Snapshot, req: &CommitRequest) -> Result<Applied, Rejection> {
+    apply(cur, req, INC)
+}
 
 fn scalar(v: serde_json::Value, version: u64, by: &str) -> Field {
     Field {
@@ -39,6 +46,7 @@ fn req(mode: Mode, read_set: &[(&str, u64)], ops: Vec<Op>) -> CommitRequest {
         agent_id: "email-0".into(),
         task_id: "email-0/3".into(),
         mode,
+        incarnation: INC,
         expected_record_version: None,
         lease_id: None,
         read_set: read_set
@@ -90,7 +98,7 @@ fn unchecked_commits_with_stale_read_set_and_flags_it() {
         &[("tier", 4)],
         vec![set("last_email_draft", 0, json!("hi"))],
     );
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     assert!(out.stale);
 }
 
@@ -101,7 +109,7 @@ fn unchecked_with_current_read_set_is_not_stale() {
         &[("tier", 5)],
         vec![set("tier", 0, json!("gold"))],
     );
-    assert!(!apply(&snap(), &r).unwrap().stale);
+    assert!(!run(&snap(), &r).unwrap().stale);
 }
 
 // ---- record ----------------------------------------------------------------
@@ -110,7 +118,7 @@ fn unchecked_with_current_read_set_is_not_stale() {
 fn record_mode_match_commits() {
     let mut r = req(Mode::Record, &[], vec![set("tier", 0, json!("gold"))]);
     r.expected_record_version = Some(17);
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     assert_eq!(out.next.record_version, 18);
     assert!(!out.stale);
 }
@@ -119,7 +127,7 @@ fn record_mode_match_commits() {
 fn record_mode_mismatch_conflicts_with_star_entry() {
     let mut r = req(Mode::Record, &[], vec![set("balance", 0, json!(5))]);
     r.expected_record_version = Some(16);
-    let (rv, c) = conflicts(apply(&snap(), &r));
+    let (rv, c) = conflicts(run(&snap(), &r));
     assert_eq!(rv, 17);
     assert_eq!(
         c,
@@ -141,7 +149,7 @@ fn record_mode_mismatch_also_lists_changed_read_set_fields() {
         vec![set("balance", 0, json!(5))],
     );
     r.expected_record_version = Some(16);
-    let (_, c) = conflicts(apply(&snap(), &r));
+    let (_, c) = conflicts(run(&snap(), &r));
     let names: Vec<&str> = c.iter().map(|e| e.field.as_str()).collect();
     assert_eq!(names, vec!["*", "tier"]);
 }
@@ -151,7 +159,7 @@ fn record_mode_append_only_commit_still_checks_record_version() {
     // ADR-019: an append adds no conflict entry, but `record` mode checks the whole record.
     let mut r = req(Mode::Record, &[], vec![append("notes", "hi")]);
     r.expected_record_version = Some(16);
-    let (_, c) = conflicts(apply(&snap(), &r));
+    let (_, c) = conflicts(run(&snap(), &r));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].field, "*");
 }
@@ -159,7 +167,7 @@ fn record_mode_append_only_commit_still_checks_record_version() {
 #[test]
 fn record_mode_without_expected_version_is_bad_request() {
     let r = req(Mode::Record, &[], vec![set("tier", 0, json!("gold"))]);
-    assert!(matches!(apply(&snap(), &r), Err(Rejection::BadRequest(_))));
+    assert!(matches!(run(&snap(), &r), Err(Rejection::BadRequest(_))));
 }
 
 // ---- field -----------------------------------------------------------------
@@ -171,7 +179,7 @@ fn field_mode_match_commits() {
         &[("name", 1), ("tier", 5), ("balance", 9)],
         vec![set("last_email_draft", 0, json!("Dear Ada"))],
     );
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     assert!(!out.stale);
     assert_eq!(out.next.version_of("last_email_draft"), 1);
 }
@@ -179,7 +187,7 @@ fn field_mode_match_commits() {
 #[test]
 fn field_mode_set_version_mismatch_conflicts_with_current_value() {
     let r = req(Mode::Field, &[], vec![set("tier", 4, json!("gold"))]);
-    let (rv, c) = conflicts(apply(&snap(), &r));
+    let (rv, c) = conflicts(run(&snap(), &r));
     assert_eq!(rv, 17);
     assert_eq!(
         c,
@@ -201,7 +209,7 @@ fn field_mode_rejects_stale_read_set_on_unwritten_field() {
         &[("phone", 1)],
         vec![set("last_email_draft", 0, json!("hi"))],
     );
-    let (_, c) = conflicts(apply(&snap(), &r));
+    let (_, c) = conflicts(run(&snap(), &r));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].field, "phone");
     assert_eq!((c[0].expected_version, c[0].current_version), (1, 2));
@@ -215,7 +223,7 @@ fn field_mode_conflict_list_is_deduplicated() {
         &[("tier", 4)],
         vec![set("tier", 4, json!("gold"))],
     );
-    let (_, c) = conflicts(apply(&snap(), &r));
+    let (_, c) = conflicts(run(&snap(), &r));
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].field, "tier");
 }
@@ -227,7 +235,7 @@ fn field_mode_conflict_on_absent_field_has_no_value() {
         &[],
         vec![set("last_email_draft", 2, json!("hi"))],
     );
-    let (_, c) = conflicts(apply(&snap(), &r));
+    let (_, c) = conflicts(run(&snap(), &r));
     assert_eq!(
         (
             c[0].current_version,
@@ -242,7 +250,7 @@ fn field_mode_conflict_on_absent_field_has_no_value() {
 fn appends_never_conflict_in_field_mode() {
     // Other fields moved on (tier is 5, balance is 9); an append with an empty read set still commits.
     let r = req(Mode::Field, &[], vec![append("notes", "email drafted")]);
-    assert!(apply(&snap(), &r).is_ok());
+    assert!(run(&snap(), &r).is_ok());
 }
 
 // ---- lease -----------------------------------------------------------------
@@ -255,7 +263,7 @@ fn lease_mode_ignores_versions_and_flags_stale_read_set() {
         vec![set("tier", 1, json!("gold"))],
     );
     r.lease_id = Some("l-1".into());
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     assert!(out.stale);
     assert_eq!(scalar_of(&out.next, "tier"), json!("gold"));
 }
@@ -263,7 +271,7 @@ fn lease_mode_ignores_versions_and_flags_stale_read_set() {
 #[test]
 fn lease_mode_without_lease_id_is_bad_request() {
     let r = req(Mode::Lease, &[], vec![set("tier", 0, json!("gold"))]);
-    assert!(matches!(apply(&snap(), &r), Err(Rejection::BadRequest(_))));
+    assert!(matches!(run(&snap(), &r), Err(Rejection::BadRequest(_))));
 }
 
 // ---- ops on absent fields, kinds -------------------------------------------
@@ -275,7 +283,7 @@ fn set_on_absent_field_with_expected_zero_creates_scalar_at_version_1() {
         &[],
         vec![set("last_email_draft", 0, json!("hi"))],
     );
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     let f = &out.next.fields["last_email_draft"];
     assert_eq!((f.version, f.value.kind()), (1, Kind::Scalar));
 }
@@ -283,7 +291,7 @@ fn set_on_absent_field_with_expected_zero_creates_scalar_at_version_1() {
 #[test]
 fn append_to_absent_field_creates_log() {
     let r = req(Mode::Field, &[], vec![append("audit", "created")]);
-    let out = apply(&snap(), &r).unwrap();
+    let out = run(&snap(), &r).unwrap();
     let f = &out.next.fields["audit"];
     assert_eq!(f.version, 1);
     assert_eq!(f.value, Value::Log(imbl::vector!["created".to_string()]));
@@ -292,19 +300,13 @@ fn append_to_absent_field_creates_log() {
 #[test]
 fn set_on_log_field_is_kind_mismatch() {
     let r = req(Mode::Unchecked, &[], vec![set("notes", 1, json!("x"))]);
-    assert!(matches!(
-        apply(&snap(), &r),
-        Err(Rejection::KindMismatch(_))
-    ));
+    assert!(matches!(run(&snap(), &r), Err(Rejection::KindMismatch(_))));
 }
 
 #[test]
 fn append_to_scalar_field_is_kind_mismatch() {
     let r = req(Mode::Unchecked, &[], vec![append("tier", "x")]);
-    assert!(matches!(
-        apply(&snap(), &r),
-        Err(Rejection::KindMismatch(_))
-    ));
+    assert!(matches!(run(&snap(), &r), Err(Rejection::KindMismatch(_))));
 }
 
 // ---- input limits (FR-S17) --------------------------------------------------
@@ -316,7 +318,7 @@ fn duplicate_field_in_ops_is_bad_request() {
         &[],
         vec![set("tier", 0, json!("a")), set("tier", 0, json!("b"))],
     );
-    assert!(matches!(apply(&snap(), &r), Err(Rejection::BadRequest(_))));
+    assert!(matches!(run(&snap(), &r), Err(Rejection::BadRequest(_))));
 }
 
 #[test]
@@ -326,13 +328,13 @@ fn op_count_must_be_1_to_32() {
             .map(|i| append(&format!("log_{i}"), "x"))
             .collect::<Vec<_>>()
     };
-    assert!(apply(&snap(), &req(Mode::Unchecked, &[], ops(32))).is_ok());
+    assert!(run(&snap(), &req(Mode::Unchecked, &[], ops(32))).is_ok());
     assert!(matches!(
-        apply(&snap(), &req(Mode::Unchecked, &[], ops(33))),
+        run(&snap(), &req(Mode::Unchecked, &[], ops(33))),
         Err(Rejection::BadRequest(_))
     ));
     assert!(matches!(
-        apply(&snap(), &req(Mode::Unchecked, &[], ops(0))),
+        run(&snap(), &req(Mode::Unchecked, &[], ops(0))),
         Err(Rejection::BadRequest(_))
     ));
 }
@@ -342,7 +344,7 @@ fn field_names_must_match_the_pattern() {
     let longest_ok = format!("a{}", "b".repeat(63));
     for ok in ["a", "last_email_draft", "x9_", longest_ok.as_str()] {
         assert!(
-            apply(&snap(), &req(Mode::Unchecked, &[], vec![append(ok, "x")])).is_ok(),
+            run(&snap(), &req(Mode::Unchecked, &[], vec![append(ok, "x")])).is_ok(),
             "{ok}"
         );
     }
@@ -359,7 +361,7 @@ fn field_names_must_match_the_pattern() {
     ] {
         let r = req(Mode::Unchecked, &[], vec![append(bad, "x")]);
         assert!(
-            matches!(apply(&snap(), &r), Err(Rejection::BadRequest(_))),
+            matches!(run(&snap(), &r), Err(Rejection::BadRequest(_))),
             "{bad:?}"
         );
     }
@@ -370,7 +372,7 @@ fn scalar_over_16_kib_is_payload_too_large() {
     // JSON size counts the quotes: 16,382 chars + 2 quotes = 16,384 bytes is the largest allowed.
     let at_limit = json!("x".repeat(16_382));
     assert!(
-        apply(
+        run(
             &snap(),
             &req(Mode::Unchecked, &[], vec![set("blob", 0, at_limit)])
         )
@@ -379,7 +381,7 @@ fn scalar_over_16_kib_is_payload_too_large() {
     let over = json!("x".repeat(16_383));
     let r = req(Mode::Unchecked, &[], vec![set("blob", 0, over)]);
     assert!(matches!(
-        apply(&snap(), &r),
+        run(&snap(), &r),
         Err(Rejection::PayloadTooLarge(_))
     ));
 }
@@ -387,7 +389,7 @@ fn scalar_over_16_kib_is_payload_too_large() {
 #[test]
 fn log_item_over_4_kib_is_payload_too_large() {
     assert!(
-        apply(
+        run(
             &snap(),
             &req(
                 Mode::Unchecked,
@@ -403,7 +405,7 @@ fn log_item_over_4_kib_is_payload_too_large() {
         vec![append("notes", &"x".repeat(4_097))],
     );
     assert!(matches!(
-        apply(&snap(), &r),
+        run(&snap(), &r),
         Err(Rejection::PayloadTooLarge(_))
     ));
 }
@@ -421,7 +423,7 @@ fn versions_increment_and_updated_by_is_set_on_touched_fields_only() {
         ],
     );
     let cur = snap();
-    let out = apply(&cur, &r).unwrap();
+    let out = run(&cur, &r).unwrap();
     assert_eq!(out.next.record_version, cur.record_version + 1);
     assert_eq!(out.next.version_of("balance"), 10);
     assert_eq!(out.next.version_of("notes"), 2);
@@ -445,7 +447,68 @@ fn apply_never_changes_the_current_snapshot() {
         &[],
         vec![set("tier", 0, json!("gold")), append("notes", "x")],
     );
-    let out = apply(&cur, &r).unwrap();
+    let out = run(&cur, &r).unwrap();
     assert_eq!(cur, before);
     assert_ne!(out.next, before);
+}
+
+// ---- incarnation (ADR-021) ---------------------------------------------------
+
+fn incarnation_entry(sent: u64) -> ConflictEntry {
+    ConflictEntry {
+        field: INCARNATION_FIELD.into(),
+        expected_version: sent,
+        current_version: INC,
+        current_value: None,
+        updated_by: None,
+    }
+}
+
+#[test]
+fn old_incarnation_in_field_mode_is_one_incarnation_conflict() {
+    // Versions from an older incarnation mean nothing, so no field entries are listed.
+    let mut r = req(
+        Mode::Field,
+        &[("tier", 4)],
+        vec![set("tier", 4, json!("gold"))],
+    );
+    r.incarnation = INC - 1;
+    let (rv, c) = conflicts(run(&snap(), &r));
+    assert_eq!(rv, 17);
+    assert_eq!(c, vec![incarnation_entry(INC - 1)]);
+}
+
+#[test]
+fn old_incarnation_in_record_mode_conflicts_even_if_record_version_matches() {
+    let mut r = req(Mode::Record, &[], vec![set("tier", 0, json!("gold"))]);
+    r.expected_record_version = Some(17);
+    r.incarnation = INC - 1;
+    let (_, c) = conflicts(run(&snap(), &r));
+    assert_eq!(c, vec![incarnation_entry(INC - 1)]);
+}
+
+#[test]
+fn old_incarnation_in_unchecked_mode_commits_and_is_stale_only_with_a_read_set() {
+    let mut with_read_set = req(
+        Mode::Unchecked,
+        &[("tier", 5)],
+        vec![set("tier", 0, json!("gold"))],
+    );
+    with_read_set.incarnation = INC - 1;
+    assert!(run(&snap(), &with_read_set).unwrap().stale);
+    let mut without = req(Mode::Unchecked, &[], vec![set("tier", 0, json!("gold"))]);
+    without.incarnation = INC - 1;
+    assert!(!run(&snap(), &without).unwrap().stale);
+}
+
+#[test]
+fn old_incarnation_in_lease_mode_commits_and_is_stale_with_a_read_set() {
+    let mut r = req(
+        Mode::Lease,
+        &[("tier", 5)],
+        vec![set("tier", 0, json!("gold"))],
+    );
+    r.lease_id = Some("l-1".into());
+    r.incarnation = INC - 1;
+    assert!(run(&snap(), &r).unwrap().stale);
 }

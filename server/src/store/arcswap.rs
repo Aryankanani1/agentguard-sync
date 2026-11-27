@@ -17,10 +17,27 @@ use dashmap::mapref::entry::Entry;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Default)]
 pub struct ArcSwapStore {
     records: DashMap<String, Arc<ArcSwap<Snapshot>>>,
     cas_retries: AtomicU64,
+    incarnation: AtomicU64,
+}
+
+impl ArcSwapStore {
+    /// An empty store at `incarnation` (from the commit log at startup, T1.7).
+    pub fn new(incarnation: u64) -> Self {
+        Self {
+            records: DashMap::new(),
+            cas_retries: AtomicU64::new(0),
+            incarnation: AtomicU64::new(incarnation),
+        }
+    }
+}
+
+impl Default for ArcSwapStore {
+    fn default() -> Self {
+        Self::new(1)
+    }
 }
 
 impl Store for ArcSwapStore {
@@ -55,7 +72,7 @@ impl Store for ArcSwapStore {
             .ok_or_else(|| StoreError::NotFound(id.to_string()))?;
         loop {
             let cur = cell.load_full();
-            let out = apply(&cur, req)?; // a conflict is final: no retry
+            let out = apply(&cur, req, self.incarnation())?; // a conflict is final: no retry
             let next = Arc::new(out.next);
             // `cur` is still alive here, so its address can't be reused by another
             // snapshot: pointer equality means "nobody committed since we loaded".
@@ -76,10 +93,18 @@ impl Store for ArcSwapStore {
     fn reset(&self) {
         self.records.clear();
         self.cas_retries.store(0, Ordering::Relaxed);
+        // Versions restart at 1 for re-created records: old ones must not match (ADR-021).
+        self.incarnation.fetch_add(1, Ordering::Relaxed);
     }
 
     fn cas_retries(&self) -> u64 {
         self.cas_retries.load(Ordering::Relaxed)
+    }
+
+    // Relaxed: the incarnation is a plain number compared by `apply`; no other
+    // data is published through it, and resets happen between runs.
+    fn incarnation(&self) -> u64 {
+        self.incarnation.load(Ordering::Relaxed)
     }
 }
 
@@ -110,6 +135,7 @@ mod tests {
             agent_id: "billing-0".into(),
             task_id: "billing-0/0".into(),
             mode: Mode::Field,
+            incarnation: 1,
             expected_record_version: None,
             lease_id: None,
             read_set: BTreeMap::new(),
@@ -194,12 +220,30 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_records_and_counters() {
+    fn reset_clears_records_and_counters_and_starts_a_new_incarnation() {
         let store = ArcSwapStore::default();
+        assert_eq!(store.incarnation(), 1);
         store.create("c1", fields()).unwrap();
         store.reset();
         assert!(store.get("c1").is_none());
         assert_eq!(store.cas_retries(), 0);
+        assert_eq!(store.incarnation(), 2);
         store.create("c1", fields()).unwrap();
+    }
+
+    #[test]
+    fn commit_from_an_old_incarnation_is_rejected_after_reset() {
+        let store = ArcSwapStore::new(7);
+        store.create("c1", fields()).unwrap();
+        let mut req = set_balance(5, 1);
+        req.incarnation = 7;
+        store.commit("c1", &req).unwrap();
+        store.reset();
+        store.create("c1", fields()).unwrap();
+        let err = store.commit("c1", &req).unwrap_err();
+        assert!(matches!(
+            err,
+            StoreError::Rejected(Rejection::Conflict { .. })
+        ));
     }
 }

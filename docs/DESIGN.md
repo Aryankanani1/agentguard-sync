@@ -26,7 +26,7 @@
 │                              └─ MutexStore (comparison)           │
 │               apply(snapshot, mode, ops) ─ pure validation+apply  │
 │               LeaseTable (pessimistic baseline)                   │
-│               Stats (atomics)        WAL writer task ─► commits.log│
+│               Stats (atomics)      WAL writer thread ─► commits.log│
 └───────────────────────────────────────────────────────────────────┘
 ```
 
@@ -60,6 +60,8 @@ Why persistent collections (`imbl`): every commit builds a new snapshot from the
 
 An absent field has version 0. A `set` with `expected_version: 0` creates a scalar field; an `append` to an absent field creates a log field.
 
+**Incarnation (ADR-021).** A node-wide `u64` that changes every time the node starts and on `POST /admin/reset`. Versions are meaningful only within one incarnation: after a crash, commits that were visible but not yet in the log disappear and their version numbers get reused, so a client holding versions from an earlier incarnation must re-read. With a log, the new incarnation is the largest incarnation in the log + 1, written as a `start` line and fsynced before the node serves (§7); with `--durability none` it is a random 63-bit value. It is not part of `Snapshot`: `apply()` receives it as an argument.
+
 ## 3. HTTP API
 
 Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
@@ -79,7 +81,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 }
 ```
 
-- `201` → `{ "id": "cust-1", "record_version": 1 }`
+- `201` → `{ "id": "cust-1", "record_version": 1, "incarnation": 3 }`
 - `409 already_exists`, `400 bad_request`
 
 ### 3.3 `GET /records/{id}?fields=a,b&log_tail=20`
@@ -88,6 +90,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 {
   "id": "cust-1",
   "record_version": 17,
+  "incarnation": 3,
   "fields": {
     "balance": { "kind": "scalar", "value": 120, "version": 9,  "updated_by": "billing-1" },
     "notes":   { "kind": "log", "value": ["...last 20..."], "length": 31, "version": 31, "updated_by": "notes-4" }
@@ -98,7 +101,8 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 - `fields` omitted → all fields. `log_tail` default 20, max 1000; `length` is the full log length.
 - All values come from **one** snapshot (`load_full()` once per request).
 - `404 not_found`
-- From T4.2: every 200 carries `ETag: "<record_version>"`; a matching `If-None-Match` returns `304 Not Modified` with no body (§16.1).
+- `incarnation`: the node's current incarnation (§2). Send it back with commits.
+- From T4.2: every 200 carries `ETag: "<incarnation>.<record_version>"`; a matching `If-None-Match` returns `304 Not Modified` with no body (§16.1).
 
 ### 3.4 `POST /records/{id}/commit`
 
@@ -107,6 +111,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
   "agent_id": "email-0",
   "task_id": "email-0/3",
   "mode": "field",
+  "incarnation": 3,
   "expected_record_version": null,
   "lease_id": null,
   "read_set": { "name": 1, "tier": 4, "balance": 9 },
@@ -121,6 +126,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 |---|---|---|
 | `agent_id`, `task_id` | yes | Recorded in `updated_by`, WAL, and logs. |
 | `mode` | yes | `unchecked` \| `record` \| `field` \| `lease` (§5). |
+| `incarnation` | yes | From the GET (or create) the agent's view came from. In `record` and `field` mode it must equal the node's current incarnation, else 409 with one `@incarnation` entry. Not checked in `unchecked`/`lease` mode, but a read set from another incarnation counts as stale (FR-S11). |
 | `expected_record_version` | `record` mode | Ignored otherwise. |
 | `lease_id` | `lease` mode | Ignored otherwise. |
 | `read_set` | optional | Validated in `field` mode; used for stale accounting in every mode (FR-S11). |
@@ -128,20 +134,21 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 
 **200 committed**
 ```json
-{ "committed": true, "record_version": 18,
+{ "committed": true, "record_version": 18, "incarnation": 3,
   "field_versions": { "last_email_draft": 3, "notes": 32 },
   "stale": false }
 ```
 
 **409 version_conflict**
 ```json
-{ "committed": false, "error": "version_conflict", "record_version": 18,
+{ "committed": false, "error": "version_conflict", "record_version": 18, "incarnation": 3,
   "conflicts": [
     { "field": "tier", "expected_version": 4, "current_version": 5,
       "current_value": "platinum", "updated_by": "tier-0" }
   ] }
 ```
 - `field` mode: one entry per mismatched field from `read_set` ∪ `set` ops (deduplicated). Appends never appear.
+- Incarnation mismatch (`record` or `field` mode): exactly one entry `{ "field": "@incarnation", "expected_version": <sent incarnation>, "current_version": <current incarnation> }`, no value — the client must re-read (ADR-021).
 - `record` mode: one entry `{ "field": "*", "expected_version": <sent>, "current_version": <current> }`, plus entries for any `read_set` fields whose version changed (if a read set was sent).
 
 **Other responses:** `404 not_found`, `400 bad_request` / `kind_mismatch`, `413 payload_too_large`, `423 lease_invalid`, and `429 rate_limited` only when rate limiting is enabled (§16.3).
@@ -199,8 +206,10 @@ From T4.3, `/stats` also has `"rate_limited_total": <n>` (0 when the limiter is 
 `apply` is **pure** (no I/O, no atomics). It is the only place validation rules live.
 
 ```
-fn apply(cur: &Snapshot, req: &CommitRequest) -> Result<Applied, Rejection>
-    // Rejection = Conflict(Vec<ConflictEntry>) | BadRequest | KindMismatch
+fn apply(cur: &Snapshot, req: &CommitRequest, incarnation: u64) -> Result<Applied, Rejection>
+    // Rejection = Conflict(Vec<ConflictEntry>) | BadRequest | KindMismatch | PayloadTooLarge
+    check request limits (FR-S17)                                 else BadRequest / PayloadTooLarge
+    if mode in {record, field} and req.incarnation != incarnation: return Conflict(["@incarnation"])   // ADR-021
     check kinds: set→scalar-or-absent, append→log-or-absent      else KindMismatch
     conflicts = []
     match req.mode:
@@ -211,7 +220,7 @@ fn apply(cur: &Snapshot, req: &CommitRequest) -> Result<Applied, Rejection>
       field:     for (f, v) in read_set:           if ver(cur, f) != v: conflicts.push(f)
                  for set op on f (not already listed): if ver(cur, f) != op.expected_version: conflicts.push(f)
     if conflicts non-empty: return Conflict(conflicts with current values)
-    stale = read_set.any(|(f,v)| ver(cur,f) != v)          // only true in unchecked/lease
+    stale = read_set non-empty and (req.incarnation != incarnation or read_set.any(|(f,v)| ver(cur,f) != v))   // only true in unchecked/lease
     next = cur.clone()                                     // O(1)-ish with imbl
     next.record_version += 1
     for op in ops: apply set/append, field.version += 1, updated_by = agent_id
@@ -271,13 +280,14 @@ Appends never cause a conflict in any mode.
 **Format:** JSON lines in `--wal-path` (default `data/commits.log`).
 
 ```json
+{"t":"start","incarnation":3}
 {"t":"create","rid":"cust-1","rv":1,"fields":{"name":{"kind":"scalar","value":"Ada","version":1}, "...":{}}}
 {"t":"commit","rid":"cust-1","rv":18,"agent":"email-0","task":"email-0/3",
  "changes":[{"f":"last_email_draft","k":"set","v":"Dear Ada...","fv":3},
             {"f":"notes","k":"append","v":"email drafted","fv":32}]}
 ```
 
-**Writer:** one tokio task owns the file. Commit handlers send `(line, Option<oneshot::Sender>)` over an `mpsc` channel after a successful CAS.
+**Writer (ADR-022):** one dedicated OS thread owns the file — `write` and `fsync` are blocking system calls and must not stall a tokio worker. Commit handlers send `(line, Option<oneshot::Sender>)` over a channel after a successful CAS; the thread takes every queued line, writes them, and in `fsync` mode does one `fsync` for the whole batch (group commit) before sending the acks.
 
 | `--durability` | Ack (HTTP 200) when | Loss on crash |
 |---|---|---|
@@ -288,6 +298,8 @@ Appends never cause a conflict in any mode.
 **Contiguous-ack rule (fsync):** two commits on one record can reach the channel out of order (rv 18 before rv 17), because sending happens after the CAS. The writer writes lines in arrival order, but acknowledges rv *k* for a record only when every rv < *k* for that record is already fsynced. So a crash can never leave an acknowledged commit that depends on a missing one.
 
 **Visibility before durability:** the CAS makes a commit visible to readers immediately; the WAL write happens after. So a GET can observe a commit that is not yet durable, and after a crash that commit can be gone. Acknowledged commits are never lost in `fsync` mode, and the contiguous-ack rule ensures no acknowledged commit depends on a lost one — but a reader may have acted on data that disappeared. This is a deliberate trade-off (no extra latency on reads); it is listed in §15 and discussed in curriculum S12.
+
+**Incarnation lines (ADR-021):** on startup, after replay, the node writes `{"t":"start","incarnation":<max in log + 1>}` (1 for an empty log) and fsyncs it before it serves. `POST /admin/reset` truncates the log and writes a `start` line with the next incarnation.
 
 **Replay on startup:** read all lines; group by `rid`; sort by `rv`; apply in order starting from `create`. If rv *k+1* is missing, stop that record at *k* and log a warning (NFR-REL-03). Rebuild versions and `updated_by` exactly. Counters start at 0 after restart.
 
@@ -411,6 +423,8 @@ OCC_FIELD (S4):         attempt: GET → full LLM → commit(field, read_set, ex
 OCC_FIELD_REBASE (S5):  first: GET → full LLM → commit(field, ...)
                         409 → rebase LLM with the 409 conflicts (no GET) → update the conflicting
                               fields' values+versions in the local view → rebuild ops → commit again
+                        409 containing "@incarnation" (or "*") → no values to rebase on:
+                              GET + full LLM, like S4 (ADR-021)
 Max 6 attempts per task (S3–S5). Exhausted → task failed.
 ```
 
@@ -485,9 +499,9 @@ These labs put the core service inside a wider system so the owner can learn cac
 
 ### 16.1 Conditional GET (FR-S19, T4.2)
 
-- Every 200 from `GET /records/{id}` carries `ETag: "<record_version>"` — a strong validator, e.g. `"17"`.
+- Every 200 from `GET /records/{id}` carries `ETag: "<incarnation>.<record_version>"` — a strong validator, e.g. `"3.17"` (ADR-021).
 - `If-None-Match`: split on commas, trim, strip an optional `W/` prefix (weak comparison, which is what `If-None-Match` uses), and `*` matches any existing record. Match → `304 Not Modified`, empty body, same `ETag` header. No match → the normal 200.
-- Why `record_version` is enough: every commit increments it, and caches key by URL (path + query). The same URL at the same record version always has the same body: `fields`/`log_tail` pick the representation and `imbl::OrdMap` gives a deterministic field order.
+- Why incarnation + `record_version` is enough: within one incarnation every commit increments `record_version`, and the incarnation changes whenever version numbers could be reused (restart, reset); caches key by URL (path + query). The same URL at the same record version always has the same body: `fields`/`log_tail` pick the representation and `imbl::OrdMap` gives a deterministic field order.
 - Unknown id → 404 as before. `If-Match` → 412 on commits is **not** added: the commit body already carries versions (HTTP `If-Match` is listed as prior art in §14).
 
 ### 16.2 Version-validated client cache (FR-A09, T4.2)
