@@ -127,7 +127,7 @@ All numbers on the developer's laptop, release builds, localhost. Record the mac
 
 ### A12. Learning — `NFR-LEARN`
 
-The owner builds this project to learn (ADR-013). These requirements make the learning gates auditable; `scripts/learning_audit.py` (`make learning-audit`) checks them.
+The owner builds this project to learn (ADR-013). These requirements make the learning gates auditable; `scripts/learning_audit.py` (`make learning-audit`) checks them. **Deferred by ADR-018 (2026-11-27):** learning mode is off; NFR-LEARN-01..04 are not part of done until the owner turns it back on.
 
 | ID | Pri | Requirement |
 |---|---|---|

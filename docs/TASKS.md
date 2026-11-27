@@ -1,8 +1,8 @@
 # AgentGuard-Sync — Build Plan (evidence-gated)
 
 Rules (from `CLAUDE.md`):
-- Order: follow `learning/CURRICULUM.md` — 40 three-hour sessions; it splits some tasks into slices (e.g. `T1.2 (2/3)`) and runs Part 4 before T3.5/T3.6. Outside a curriculum session, take the first unchecked task whose dependencies are checked.
-- A box is ticked **only** when every "Done when" item is true, `evidence/<ID>.md` exists with real command output (template: `evidence/README.md`), **and** every curriculum session for the task has a logged learning gate in `learning/LOG.md`, whatever its result (NFR-LEARN-01 as amended by ADR-017, `learning/PROTOCOL.md`). `/session-end` does the ticking.
+- Order: the first unchecked task whose dependencies are checked; Part 4 runs before T3.5/T3.6. T4.5 (HLD) is done together with the owner (ADR-018).
+- A box is ticked **only** when every "Done when" item is true and `evidence/<ID>.md` exists with real command output (template: `evidence/README.md`). Learning gates no longer apply (ADR-018).
 - Each task (or slice) ends with `make verify` green and a commit `"<ID>: <summary>"` (slice: `"<ID> (k/n): <summary>"`).
 - Requirement IDs (FR-*, NFR-*, NG-*) refer to `REQUIREMENTS.md` and `NON_FUNCTIONAL_REQUIREMENTS.md`.
 

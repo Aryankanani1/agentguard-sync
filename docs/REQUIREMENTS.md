@@ -182,4 +182,4 @@ These are predictions, not requirements. The README must report each as supporte
 - [ ] Invariants: S0, S2–S5 pass I1–I4 in every run; S1 demonstrably fails at high contention.
 - [ ] README complete; claims audit shows zero untraced numbers.
 - [ ] Every SHOULD item either done or deferred with a reason in `DECISIONS.md`.
-- [ ] Learning audit passes (`make learning-audit`, NFR-LEARN-01..04): every ticked task has a logged gate for each of its sessions (ADR-017).
+- [ ] ~~Learning audit passes~~ — deferred by ADR-018 (learning mode off).

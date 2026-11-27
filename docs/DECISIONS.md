@@ -105,7 +105,7 @@ Template:
 - Evidence: `evidence/T1.1.md`.
 
 ## ADR-013 — Learning mode: every session ends with a gate
-- Date / Status: 2026-11-19 / Accepted (owner's request); blocking rules superseded by ADR-017
+- Date / Status: 2026-11-19 / Accepted (owner's request); blocking rules superseded by ADR-017; learning mode turned off by ADR-018
 - Context: The owner wants to learn — concurrency, databases, caching, load balancing, LLD/HLD, research papers, AI systems — not ship code they can't explain. Claude Code writes the code, so understanding has to be checked explicitly.
 - Decision: The build runs as 40 three-hour sessions over 8 weeks (`learning/CURRICULUM.md`, 5 sessions a week). Each session: build one slice → one verified resource from `learning/RESOURCES.md` → the owner explains the code → six questions (3 basic, 2 interview, 1 code). PASS = explain-back ≥ 3/4 and quiz ≥ 5/6; otherwise retry, then OPEN (no new code until a re-gate passes). Tasks are ticked only after their gates pass (NFR-LEARN-01..04). Mock interviews at S10, S20, S30, S40. Rules: `learning/PROTOCOL.md`.
 - Consequences: 8 weeks instead of 3; smaller build slices; T2.7 (real LLM), an MCP server and a real-agent study move to after the curriculum. Every link the owner gets is pre-verified, so Claude Code never invents URLs. The owner can skip a gate only with an exact phrase, and every skip is logged and audited.
@@ -138,3 +138,10 @@ Template:
 - Decision: Supersedes ADR-013's blocking rules and drops S01B (ADR-015). Every session keeps its order — BUILD → one resource → explain-back → six questions — and its strict grading and pass marks. But: (1) an OPEN gate never blocks the next build, and there is no re-gate; (2) at most 1 retry per session; (3) failed points go to the Weak-topics queue and come back as Q5 until answered correctly; TEACH mode only on request; (4) a task box is ticked when its evidence is complete and every session of the task has a logged gate, whatever the result (NFR-LEARN-01 amended; `scripts/learning_audit.py` updated). The session after an OPEN gate is the next one in the curriculum.
 - Consequences: The product advances one curriculum slice per session regardless of gate results; learning quality is tracked in `learning/LOG.md` (gate results, Weak topics) instead of being enforced by blocking. A ticked task no longer proves the owner passed its gate — the LOG row says. S01A stays in the log as done; R01B is removed from `RESOURCES.md`.
 - Evidence: `make learning-audit` after this change.
+
+## ADR-018 — Learning mode off: build now, study at the end
+- Date / Status: 2026-11-27 / Accepted (owner's command)
+- Context: After S01, S01A and S02, two of 26 tasks were started. The owner (verbatim, `learning/notes/S02.md`): "resime and start building, i am command you remove all the learning rules , i will do it letter at the end of the project on ly need intervenation  while buidling the HLD , high level design, no i need you to do it more quickly i am going to ahead of hte compitions".
+- Decision: Learning mode is off. Supersedes ADR-013 and the session/gate parts of ADR-015, ADR-016 and ADR-017. No sessions, clocks, gates, quizzes, mock interviews or outreach; the learning commands are marked paused; NFR-LEARN-01..04 are deferred and not part of done; a task is ticked when its evidence proves every "Done when" item. The task loop otherwise stays: tests first, real evidence, `make verify`, one commit per task, non-goals and invariants unchanged. The owner is involved only for T4.5 (`docs/HLD.md`). `learning/` is kept as the study plan for later.
+- Consequences: Faster build. The owner has not yet studied most of the code; `learning/CURRICULUM.md` still maps each task to a resource for later. `make learning-audit` will report FAIL for tasks ticked without gate rows; that is expected while learning mode is off.
+- Evidence: this commit.
