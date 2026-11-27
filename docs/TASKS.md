@@ -13,7 +13,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.1 Repo scaffold, Makefile, verify pipeline (done 2026-11-25 — `evidence/T1.1.md`; gate S01 PASS)
 - [x] T1.2 Data model + pure `apply()` with full unit tests (done 2026-11-27 — `evidence/T1.2.md`)
 - [x] T1.3 Store trait + ArcSwapStore + concurrency stress tests (done 2026-11-27 — `evidence/T1.3.md`)
-- [ ] T1.4 HTTP API (create/get/commit/health) + error model + limits
+- [x] T1.4 HTTP API (create/get/commit/health) + error model + limits (done 2026-11-27 — `evidence/T1.4.md`)
 - [ ] T1.5 Leases + `lease` mode
 - [ ] T1.6 Stats, stale-commit accounting, tracing
 - [ ] T1.7 WAL durability, replay, crash test
@@ -95,11 +95,11 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.3
 - **Build:** `api.rs` with axum 0.8 routes `GET /health`, `POST /records`, `GET /records/{id}` (with `fields`, `log_tail`), `POST /records/{id}/commit`; error mapping per `DESIGN.md §3.7`; `tower-http` body limit 256 KiB; `main.rs` CLI with `--addr` (default `127.0.0.1:8080`) and `--store`.
 - **Done when:**
-  - [ ] Integration tests (`tests/http_api.rs`, using `tower::ServiceExt::oneshot` on `build_router`) for: create 201 / 409; get 200 / 404 / field filter / log_tail; commit 200 in each non-lease mode; 409 body has all FR-S08 fields; every error code in §3.7 except lease ones.
-  - [ ] `grep -rn "unwrap()\|expect(" server/src` shows only test code or commented startup uses (NFR-MAINT-02).
-  - [ ] Create, GET, commit-200 and 409 bodies carry `incarnation` (ADR-021); a commit with another incarnation gets 409 `@incarnation`.
-  - [ ] Manual check: server running, `curl` transcript showing a create, a successful commit, and a 409 with its body.
-  - [ ] `make verify` green.
+  - [x] Integration tests (`tests/http_api.rs`, using `tower::ServiceExt::oneshot` on `build_router`) for: create 201 / 409; get 200 / 404 / field filter / log_tail; commit 200 in each non-lease mode; 409 body has all FR-S08 fields; every error code in §3.7 except lease ones.
+  - [x] `grep -rn "unwrap()\|expect(" server/src` shows only test code or commented startup uses (NFR-MAINT-02).
+  - [x] Create, GET, commit-200 and 409 bodies carry `incarnation` (ADR-021); a commit with another incarnation gets 409 `@incarnation`.
+  - [x] Manual check: server running, `curl` transcript showing a create, a successful commit, and a 409 with its body.
+  - [x] `make verify` green.
 - **Evidence:** test output; curl transcript (commands + responses).
 
 ### T1.5 — Leases

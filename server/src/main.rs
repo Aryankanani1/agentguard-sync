@@ -1,10 +1,12 @@
-//! `agentguard-server` command line (DESIGN.md §8).
-//! T1.1: flags are parsed and echoed; serving arrives in T1.4.
+//! `agentguard-server` command line and startup (DESIGN.md §8).
 
+use agentguard::api::{AppState, build_router};
+use agentguard::store::arcswap::ArcSwapStore;
 use clap::{Parser, ValueEnum};
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 /// Versioned shared-record service for concurrent AI agents.
 #[derive(Debug, Parser)]
@@ -65,11 +67,40 @@ fn describe(cli: &Cli) -> String {
     )
 }
 
-fn main() -> ExitCode {
+#[tokio::main]
+async fn main() -> ExitCode {
     let cli = Cli::parse();
-    eprintln!("agentguard-server: {}", describe(&cli));
-    eprintln!("agentguard-server: serving is not implemented yet (T1.4)");
-    ExitCode::FAILURE
+    if cli.store == StoreKind::Mutex {
+        eprintln!("agentguard-server: --store mutex arrives in T1.8");
+        return ExitCode::FAILURE;
+    }
+    if cli.durability != Durability::None {
+        eprintln!(
+            "agentguard-server: warning: the commit log arrives in T1.7; running in memory only"
+        );
+    }
+    // ADR-021: without a log there is no previous incarnation to continue from,
+    // so pick a random 63-bit one; it differs on every start.
+    let incarnation = rand::random::<u64>() >> 1;
+    let state = AppState::new(Arc::new(ArcSwapStore::new(incarnation)));
+    let listener = match tokio::net::TcpListener::bind(cli.addr).await {
+        Ok(listener) => listener,
+        Err(e) => {
+            eprintln!("agentguard-server: cannot bind {}: {e}", cli.addr);
+            return ExitCode::FAILURE;
+        }
+    };
+    eprintln!(
+        "agentguard-server: {} incarnation={incarnation}",
+        describe(&cli)
+    );
+    match axum::serve(listener, build_router(state)).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("agentguard-server: server error: {e}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]

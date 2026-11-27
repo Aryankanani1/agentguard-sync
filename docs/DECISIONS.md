@@ -186,3 +186,16 @@ Template:
   6. **Client retries of 429/503:** the Java `ApiClient` retries them with exponential backoff and full jitter, honouring `Retry-After` — safe because the server refused before applying anything (unlike a lost 200, NG-12).
 - Consequences: `DESIGN.md §7` writer text changed; T1.7 and T2.4 "Done when" lists gained the items.
 - Evidence: `docs/LLD.md` draft 0.2.
+
+## ADR-023 — HTTP API details settled while building T1.4
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Context: `DESIGN.md §3` leaves a few HTTP details open, and one default of the planned library breaks FR-S18.
+- Decision:
+  1. **Record ids** are 1..=128 characters from `[A-Za-z0-9_.:-]` (they appear in URL paths; `/` would make a record unreachable). `fields` may be omitted on create.
+  2. **Body limit** with axum's `DefaultBodyLimit` (256 KiB) plus an `AppJson` extractor that turns the over-limit rejection into 413 `payload_too_large` with the `§3.7` JSON body. `tower-http`'s `RequestBodyLimitLayer` answers with a plain-text 413, which would break "all errors are JSON" (FR-S18). `tower-http` stays a dependency for request tracing (T1.6).
+  3. **Lease mode before T1.5:** every `lease`-mode commit gets 423 `lease_invalid` — without a lease table no lease can be valid. T1.5 replaces this guard with the real check in the store.
+  4. **`log_tail` above 1000** → 400 `bad_request` (not silently clamped).
+  5. **Unknown routes** → 404 `not_found` JSON; malformed JSON or a missing `application/json` content type → 400 `bad_request`.
+  6. **Until T1.7** the server runs in memory only: `--durability` other than `none` prints a warning; the incarnation is a random 63-bit value (ADR-021). `--store mutex` exits with an error until T1.8.
+- Consequences: Two test files are over the ~400-line guideline (NFR-MAINT-07): `server/src/apply/tests.rs` (514 lines, one test per `apply()` branch plus the incarnation tests) and `server/tests/http_api.rs` (407 lines, one test per HTTP path and error code). Each keeps one table of cases in one place; production files stay under 400.
+- Evidence: `server/tests/http_api.rs`; `evidence/T1.4.md`.

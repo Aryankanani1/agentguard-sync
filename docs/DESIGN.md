@@ -83,6 +83,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 
 - `201` → `{ "id": "cust-1", "record_version": 1, "incarnation": 3 }`
 - `409 already_exists`, `400 bad_request`
+- `id`: 1..=128 characters from `[A-Za-z0-9_.:-]`; `fields` may be omitted (a record with no fields yet). Field names, kinds and sizes follow the commit rules (FR-S17, ADR-023).
 
 ### 3.3 `GET /records/{id}?fields=a,b&log_tail=20`
 
@@ -98,7 +99,7 @@ Base URL `http://127.0.0.1:8080`. All bodies JSON. All errors use §3.7.
 }
 ```
 
-- `fields` omitted → all fields. `log_tail` default 20, max 1000; `length` is the full log length.
+- `fields` omitted → all fields. `log_tail` default 20, max 1000 (larger → 400 `bad_request`, ADR-023); `length` is the full log length.
 - All values come from **one** snapshot (`load_full()` once per request).
 - `404 not_found`
 - `incarnation`: the node's current incarnation (§2). Send it back with commits.
@@ -200,6 +201,8 @@ From T4.3, `/stats` also has `"rate_limited_total": <n>` (0 when the limiter is 
 | `storage_unavailable` | 503 | The commit log can't be written (disk full, I/O error); commits are refused until restart, reads keep working (§7, ADR-020) |
 
 `304 Not Modified` (conditional GET, §16.1) is not an error: it has no body, only the `ETag` header.
+
+Unknown paths return 404 `not_found`; a body over 256 KiB returns 413 `payload_too_large` and malformed JSON or a missing JSON content type returns 400 `bad_request` — all with the JSON body above (ADR-023).
 
 ## 4. Commit algorithm
 

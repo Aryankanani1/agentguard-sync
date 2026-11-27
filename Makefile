@@ -28,6 +28,10 @@ verify:
 learning-audit:
 	python3 scripts/learning_audit.py
 
+# Run the server on 127.0.0.1:8080 (in memory until T1.7).
+server:
+	$(CARGO) run --release $(RUST) --bin agentguard-server -- --addr 127.0.0.1:8080
+
 # Concurrency stress tests: 5 rounds, release build, one test at a time (NFR-COR-03).
 stress:
 	@set -o pipefail; for i in 1 2 3 4 5; do \
@@ -42,7 +46,6 @@ clean:
 
 # Not built yet: each prints the task that builds it.
 test-integration: ; @echo "TODO T2.1"
-server:           ; @echo "TODO T1.4"
 server-admin:     ; @echo "TODO T1.6"
 crash-test:       ; @echo "TODO T1.7"
 microbench:       ; @echo "TODO T1.8"

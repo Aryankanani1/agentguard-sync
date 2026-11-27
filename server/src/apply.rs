@@ -4,7 +4,9 @@
 //! atomics, no clocks. The store calls it inside its compare-and-swap loop and
 //! installs `Applied::next` only if the snapshot it validated is still current.
 
-use crate::model::{CommitRequest, ConflictEntry, Field, Kind, Mode, Op, Snapshot, Value};
+use crate::model::{
+    CommitRequest, ConflictEntry, CreateRecordRequest, Field, Kind, Mode, Op, Snapshot, Value,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -13,6 +15,8 @@ pub const MAX_OPS: usize = 32;
 pub const MAX_FIELD_NAME_LEN: usize = 64;
 pub const MAX_SCALAR_BYTES: usize = 16 * 1024;
 pub const MAX_LOG_ITEM_BYTES: usize = 4 * 1024;
+/// Record ids: 1..=128 bytes of `[A-Za-z0-9_.:-]` (ADR-023).
+pub const MAX_RECORD_ID_LEN: usize = 128;
 
 /// Conflict-entry name for "your versions come from another incarnation" (ADR-021).
 /// Field names start with `a-z`, so it can't collide with a real field.
@@ -145,23 +149,78 @@ fn check_request(req: &CommitRequest) -> Result<(), Rejection> {
             )));
         }
         match op {
-            Op::Set { value, .. } => {
-                let size = serde_json::to_vec(value).map_or(usize::MAX, |b| b.len());
-                if size > MAX_SCALAR_BYTES {
-                    return Err(Rejection::PayloadTooLarge(format!(
-                        "scalar for {field:?} is {size} bytes; the limit is {MAX_SCALAR_BYTES}"
-                    )));
-                }
-            }
-            Op::Append { value, .. } => {
-                if value.len() > MAX_LOG_ITEM_BYTES {
-                    return Err(Rejection::PayloadTooLarge(format!(
-                        "log item for {field:?} is {} bytes; the limit is {MAX_LOG_ITEM_BYTES}",
-                        value.len()
-                    )));
-                }
-            }
+            Op::Set { value, .. } => check_scalar_size(field, value)?,
+            Op::Append { value, .. } => check_log_item_size(field, value)?,
         }
+    }
+    Ok(())
+}
+
+/// FR-S17 rules for `POST /records`: record id, field names, kinds and sizes.
+/// Returns the initial fields at version 1, written by "system".
+pub fn validate_create(
+    req: &CreateRecordRequest,
+) -> Result<imbl::OrdMap<String, Field>, Rejection> {
+    if !is_valid_record_id(&req.id) {
+        return Err(bad(format!(
+            "invalid record id {:?}: 1..={MAX_RECORD_ID_LEN} characters from [A-Za-z0-9_.:-]",
+            req.id
+        )));
+    }
+    let system: Arc<str> = "system".into();
+    let mut fields = imbl::OrdMap::new();
+    for (name, init) in &req.fields {
+        if !is_valid_field_name(name) {
+            return Err(bad(format!(
+                "invalid field name {name:?}: must match ^[a-z][a-z0-9_]{{0,63}}$"
+            )));
+        }
+        let value = match init.kind {
+            Kind::Scalar => {
+                check_scalar_size(name, &init.value)?;
+                Value::Scalar(init.value.clone())
+            }
+            Kind::Log => {
+                let Some(items) = init.value.as_array() else {
+                    return Err(bad(format!("log field {name:?} needs an array of strings")));
+                };
+                let mut log = imbl::Vector::new();
+                for item in items {
+                    let Some(text) = item.as_str() else {
+                        return Err(bad(format!("log field {name:?} needs an array of strings")));
+                    };
+                    check_log_item_size(name, text)?;
+                    log.push_back(text.to_string());
+                }
+                Value::Log(log)
+            }
+        };
+        let field = Field {
+            value,
+            version: 1,
+            updated_by: system.clone(),
+        };
+        fields.insert(name.clone(), field);
+    }
+    Ok(fields)
+}
+
+fn check_scalar_size(field: &str, value: &serde_json::Value) -> Result<(), Rejection> {
+    let size = serde_json::to_vec(value).map_or(usize::MAX, |b| b.len());
+    if size > MAX_SCALAR_BYTES {
+        return Err(Rejection::PayloadTooLarge(format!(
+            "scalar for {field:?} is {size} bytes; the limit is {MAX_SCALAR_BYTES}"
+        )));
+    }
+    Ok(())
+}
+
+fn check_log_item_size(field: &str, item: &str) -> Result<(), Rejection> {
+    if item.len() > MAX_LOG_ITEM_BYTES {
+        return Err(Rejection::PayloadTooLarge(format!(
+            "log item for {field:?} is {} bytes; the limit is {MAX_LOG_ITEM_BYTES}",
+            item.len()
+        )));
     }
     Ok(())
 }
@@ -253,6 +312,13 @@ fn is_valid_field_name(name: &str) -> bool {
         && bytes.all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
 }
 
+fn is_valid_record_id(id: &str) -> bool {
+    (1..=MAX_RECORD_ID_LEN).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
+}
+
 fn kind_name(kind: Kind) -> &'static str {
     match kind {
         Kind::Scalar => "scalar",
@@ -264,5 +330,7 @@ fn bad(message: String) -> Rejection {
     Rejection::BadRequest(message)
 }
 
+#[cfg(test)]
+mod create_tests;
 #[cfg(test)]
 mod tests;

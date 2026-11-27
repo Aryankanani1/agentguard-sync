@@ -1,0 +1,235 @@
+//! HTTP layer (`DESIGN.md §3`): routes, the body limit, and the one place that
+//! maps errors to status codes and the `§3.7` JSON bodies. No validation rules
+//! live here — they are in `apply.rs`.
+
+use crate::apply::{Rejection, validate_create};
+use crate::model::{
+    CommitRequest, CommitResponse, ConflictResponse, CreateRecordRequest, CreateRecordResponse,
+    ErrorBody, ErrorCode, Field, FieldView, Mode, RecordView, Value,
+};
+use crate::store::{Store, StoreError};
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
+/// NFR-SEC-03: bodies above this are refused while buffering, before parsing.
+pub const MAX_BODY_BYTES: usize = 256 * 1024;
+pub const DEFAULT_LOG_TAIL: usize = 20;
+pub const MAX_LOG_TAIL: usize = 1000;
+
+/// Shared by every handler. Cloning it clones `Arc`s only.
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<dyn Store>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<dyn Store>) -> Self {
+        Self { store }
+    }
+}
+
+pub fn build_router(state: AppState) -> Router {
+    Router::new()
+        .route("/health", get(health))
+        .route("/records", post(create_record))
+        .route("/records/{id}", get(get_record))
+        .route("/records/{id}/commit", post(commit))
+        .fallback(unknown_route)
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(state)
+}
+
+async fn health() -> &'static str {
+    "ok"
+}
+
+async fn create_record(
+    State(st): State<AppState>,
+    AppJson(req): AppJson<CreateRecordRequest>,
+) -> Result<(StatusCode, Json<CreateRecordResponse>), ApiError> {
+    let incarnation = st.store.incarnation();
+    let fields = validate_create(&req).map_err(|r| ApiError::from_store(r.into(), incarnation))?;
+    let snapshot = st
+        .store
+        .create(&req.id, fields)
+        .map_err(|e| ApiError::from_store(e, incarnation))?;
+    let body = CreateRecordResponse {
+        id: req.id,
+        record_version: snapshot.record_version,
+        incarnation,
+    };
+    Ok((StatusCode::CREATED, Json(body)))
+}
+
+#[derive(Deserialize)]
+struct GetParams {
+    /// Comma-separated field names; all fields when absent.
+    fields: Option<String>,
+    log_tail: Option<usize>,
+}
+
+async fn get_record(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    params: Result<Query<GetParams>, QueryRejection>,
+) -> Result<Json<RecordView>, ApiError> {
+    let Query(params) = params.map_err(|r| ApiError::BadRequest(r.body_text()))?;
+    let log_tail = params.log_tail.unwrap_or(DEFAULT_LOG_TAIL);
+    if log_tail > MAX_LOG_TAIL {
+        return Err(ApiError::BadRequest(format!(
+            "log_tail is {log_tail}; the maximum is {MAX_LOG_TAIL}"
+        )));
+    }
+    // One snapshot for the whole response: never a mix of two commits (FR-S02).
+    let snapshot = st
+        .store
+        .get(&id)
+        .ok_or_else(|| ApiError::NotFound(format!("record {id:?} not found")))?;
+    let wanted: Option<BTreeSet<&str>> = params.fields.as_deref().map(|list| {
+        list.split(',')
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .collect()
+    });
+    let fields = snapshot
+        .fields
+        .iter()
+        .filter(|(name, _)| wanted.as_ref().is_none_or(|w| w.contains(name.as_str())))
+        .map(|(name, field)| (name.clone(), field_view(field, log_tail)))
+        .collect();
+    Ok(Json(RecordView {
+        id,
+        record_version: snapshot.record_version,
+        incarnation: st.store.incarnation(),
+        fields,
+    }))
+}
+
+fn field_view(field: &Field, log_tail: usize) -> FieldView {
+    let (value, length) = match &field.value {
+        Value::Scalar(v) => (v.clone(), None),
+        Value::Log(items) => {
+            let tail = items.skip(items.len().saturating_sub(log_tail));
+            (tail.into_iter().collect(), Some(items.len() as u64))
+        }
+    };
+    FieldView {
+        kind: field.value.kind(),
+        value,
+        length,
+        version: field.version,
+        updated_by: field.updated_by.to_string(),
+    }
+}
+
+async fn commit(
+    State(st): State<AppState>,
+    Path(id): Path<String>,
+    AppJson(req): AppJson<CommitRequest>,
+) -> Result<Json<CommitResponse>, ApiError> {
+    if req.mode == Mode::Lease {
+        // ADR-023: there is no lease table before T1.5, so no lease can be valid.
+        return Err(ApiError::LeaseInvalid(
+            "lease mode needs a valid lease; leases are not available yet (T1.5)".into(),
+        ));
+    }
+    let incarnation = st.store.incarnation();
+    let done = st
+        .store
+        .commit(&id, &req)
+        .map_err(|e| ApiError::from_store(e, incarnation))?;
+    Ok(Json(CommitResponse {
+        committed: true,
+        record_version: done.snapshot.record_version,
+        incarnation,
+        field_versions: done.field_versions,
+        stale: done.stale,
+    }))
+}
+
+async fn unknown_route() -> ApiError {
+    ApiError::NotFound("no such route".into())
+}
+
+/// `Json` whose rejections become `§3.7` errors: 413 when the body is over
+/// the limit, 400 for anything else (bad JSON, wrong content type, missing field).
+pub struct AppJson<T>(pub T);
+
+impl<S, T> FromRequest<S> for AppJson<T>
+where
+    Json<T>: FromRequest<S, Rejection = JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(value)) => Ok(Self(value)),
+            Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
+                Err(ApiError::PayloadTooLarge(format!(
+                    "request body is larger than {MAX_BODY_BYTES} bytes"
+                )))
+            }
+            Err(r) => Err(ApiError::BadRequest(r.body_text())),
+        }
+    }
+}
+
+/// Every error the API can return (`DESIGN.md §3.7`).
+#[derive(Debug)]
+pub enum ApiError {
+    BadRequest(String),
+    KindMismatch(String),
+    NotFound(String),
+    AlreadyExists(String),
+    Conflict(ConflictResponse),
+    PayloadTooLarge(String),
+    LeaseInvalid(String),
+}
+
+impl ApiError {
+    /// `incarnation` goes into the 409 body so clients know which one is current.
+    fn from_store(e: StoreError, incarnation: u64) -> Self {
+        match e {
+            StoreError::NotFound(_) => Self::NotFound(e.to_string()),
+            StoreError::AlreadyExists(_) => Self::AlreadyExists(e.to_string()),
+            StoreError::Rejected(Rejection::Conflict {
+                record_version,
+                conflicts,
+            }) => Self::Conflict(ConflictResponse {
+                committed: false,
+                error: ErrorCode::VersionConflict,
+                record_version,
+                incarnation,
+                conflicts,
+            }),
+            StoreError::Rejected(Rejection::BadRequest(m)) => Self::BadRequest(m),
+            StoreError::Rejected(Rejection::KindMismatch(m)) => Self::KindMismatch(m),
+            StoreError::Rejected(Rejection::PayloadTooLarge(m)) => Self::PayloadTooLarge(m),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, error, message) = match self {
+            Self::Conflict(body) => return (StatusCode::CONFLICT, Json(body)).into_response(),
+            Self::BadRequest(m) => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m),
+            Self::KindMismatch(m) => (StatusCode::BAD_REQUEST, ErrorCode::KindMismatch, m),
+            Self::NotFound(m) => (StatusCode::NOT_FOUND, ErrorCode::NotFound, m),
+            Self::AlreadyExists(m) => (StatusCode::CONFLICT, ErrorCode::AlreadyExists, m),
+            Self::PayloadTooLarge(m) => {
+                (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::PayloadTooLarge, m)
+            }
+            Self::LeaseInvalid(m) => (StatusCode::LOCKED, ErrorCode::LeaseInvalid, m),
+        };
+        (status, Json(ErrorBody { error, message })).into_response()
+    }
+}
