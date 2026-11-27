@@ -11,7 +11,7 @@ Rules (from `CLAUDE.md`):
 - [x] T0 Design spike (done 2026-11-01 — `evidence/T0-design-spike/EVIDENCE.md`)
 - **Part 1 — Rust service** (curriculum S01–S16)
 - [x] T1.1 Repo scaffold, Makefile, verify pipeline (done 2026-11-25 — `evidence/T1.1.md`; gate S01 PASS)
-- [ ] T1.2 Data model + pure `apply()` with full unit tests
+- [x] T1.2 Data model + pure `apply()` with full unit tests (done 2026-11-27 — `evidence/T1.2.md`)
 - [ ] T1.3 Store trait + ArcSwapStore + concurrency stress tests
 - [ ] T1.4 HTTP API (create/get/commit/health) + error model + limits
 - [ ] T1.5 Leases + `lease` mode
@@ -73,9 +73,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.1
 - **Build:** `model.rs` (types + serde DTOs exactly as `DESIGN.md §2–3`), `apply.rs` implementing `DESIGN.md §4` pseudocode with `imbl` collections. No atomics, no I/O.
 - **Done when:**
-  - [ ] Unit tests for every branch: each mode × {match, mismatch}; read-set mismatch on unwritten field; set on absent field with expected 0; append to absent field; `kind_mismatch` both ways; duplicate field in ops; > 32 ops; invalid field name; oversize scalar/log item; conflict list deduplication; `stale` true only in `unchecked`/`lease` with stale read set; version increments (record +1, each touched field +1); `updated_by` set.
-  - [ ] JSON round-trip tests for the request/response DTOs against the examples in `DESIGN.md §3.4`.
-  - [ ] `make verify` green.
+  - [x] Unit tests for every branch: each mode × {match, mismatch}; read-set mismatch on unwritten field; set on absent field with expected 0; append to absent field; `kind_mismatch` both ways; duplicate field in ops; > 32 ops; invalid field name; oversize scalar/log item; conflict list deduplication; `stale` true only in `unchecked`/`lease` with stale read set; version increments (record +1, each touched field +1); `updated_by` set.
+  - [x] JSON round-trip tests for the request/response DTOs against the examples in `DESIGN.md §3.4`.
+  - [x] `make verify` green.
 - **Evidence:** `cargo test apply -- --nocapture` output; a table in the evidence file mapping each branch above → test name.
 
 ### T1.3 — Store trait + ArcSwapStore + stress tests

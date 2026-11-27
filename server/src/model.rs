@@ -34,6 +34,14 @@ impl Value {
             Value::Log(_) => Kind::Log,
         }
     }
+
+    /// The value as JSON: the scalar itself, or the log as an array of strings.
+    pub fn to_json(&self) -> serde_json::Value {
+        match self {
+            Value::Scalar(v) => v.clone(),
+            Value::Log(items) => items.iter().cloned().collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -87,6 +95,15 @@ pub enum Op {
     },
     /// Add one item to a log field.
     Append { field: String, value: String },
+}
+
+impl Op {
+    /// The field this op writes.
+    pub fn field(&self) -> &str {
+        match self {
+            Op::Set { field, .. } | Op::Append { field, .. } => field,
+        }
+    }
 }
 
 /// Body of `POST /records/{id}/commit`.
