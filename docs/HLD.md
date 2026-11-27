@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Draft 0.1 for discussion** (2026-11-27) |
+| Status | **Draft 0.2** (2026-11-27) — review decisions in ADR-020 |
 | Implements | FR-D04, `DESIGN.md §16.6` |
 | Detail lives in | `DESIGN.md` (API, algorithms, layouts) — this document is the map, not the manual |
 | Numbers | Targets cite their NFR ID. Measured numbers are added only from `results/` or `evidence/` as the tasks that measure them finish (T1.7, T1.9, T3.2, T4.1, T4.4). Anything else says "not measured yet". |
@@ -263,7 +263,7 @@ sequenceDiagram
 | `fsync` | the line and all earlier lines of that record are fsynced | no acknowledged commit (NFR-REL-01) |
 
 - **Which node owns a record (cluster lab):** a stable 64-bit hash of the record id on a ring with 128 virtual points per node; the owner is the first point at or after the hash. Membership is static (`--nodes`).
-- **When a node joins:** about 1/(N+1) of keys get a new owner (target 15–35 % for 3 → 4 nodes, FR-R03 — not measured yet). **No data moves** (NG-01), so those records are not on their new owner — see open question Q2.
+- **When a node joins:** about 1/(N+1) of keys get a new owner (target 15–35 % for 3 → 4 nodes, FR-R03 — not measured yet). **No data moves** (NG-01), so the node list is changed only on an empty cluster (ADR-020).
 - **Client side:** the agent's ledger (every committed op, for invariant checks) and the optional version-validated cache.
 
 ---
@@ -277,7 +277,7 @@ sequenceDiagram
 | Node down, cluster lab | Router marks it down after 3 failed health checks (500 ms interval, 200 ms timeout) | 503 `node_unavailable` for its records; other records keep working | Planned: T4.4 demo |
 | Router crash | Stateless; restart it | Connection refused; no data lost | Not tested |
 | Slow node | Health checks time out → marked down | 503 for its records while down | Not tested |
-| Disk full / WAL write error | **Undefined today** | — | Open question Q1 |
+| Disk full / log write error | Log marked unhealthy until restart; commits refused before validation (ADR-020) | 503 `storage_unavailable` on commits; GETs still work; a commit caught mid-write in `fsync` mode has an unknown outcome | Planned: T1.7 write-error test |
 | Network partition router ↔ node | Same as node down | 503 for that node's records | Not tested |
 | Agent dies holding a lease | Lease expires after its TTL (120 s × time scale) | Other agents get 423 until then | Planned: lease expiry test (T1.5) |
 | Commit applied but response lost | Client does not retry at HTTP level; no idempotency keys (NG-12) | Agent may count it as failed | Documented limitation |
@@ -317,6 +317,8 @@ How to read it once filled: if one node handles far more commits/s than the agen
 | Survive a node loss | Its records are unavailable (503) | Replication per shard with consensus (e.g. Raft, as in etcd) | 2–3× storage, a quorum round trip per commit |
 | Many clients | Single router | Several stateless routers behind an L4 load balancer, or client-side hashing | Ops complexity |
 | One very hot record | All its commits serialize on one pointer | Split the record (per-field placement) or queue writers | Loses single-record atomicity |
+| Other systems need to know about changes | Nothing reads the commits today | **Change feed (outbox pattern):** a background relay tails `commits.log` and publishes each line to Kafka; key = record id (per-record order), event id = record id + record version (consumers dedupe). Documented only (ADR-020) | A broker to run; adds no guarantee to the store itself |
+| Survive a node loss without consensus code | — | **Kafka as the replicated log:** each node consumes its partition; a standby takes over when the owner dies | Every commit waits for broker acks (breaks the 2 ms target), failover + fencing of a "zombie" owner; this is replication (NG-01) |
 | `fsync` throughput | One fsync per acknowledged commit | Group commit: fsync several queued lines at once (the single writer task makes this natural) | Slightly higher latency per commit |
 
 ---
@@ -334,11 +336,14 @@ How to read it once filled: if one node handles far more commits/s than the agen
 
 ---
 
-## 11. Open questions for our discussion
+## 11. Review decisions (ADR-020)
 
-1. **Q1 — Disk full / WAL write error.** Not specified anywhere. Proposal: in `fsync` mode stop acknowledging and return 503 until the log is writable again; in `async` mode log an error and keep serving (the loss window grows). Needs an ADR.
-2. **Q2 — Membership change without data movement.** After adding a node, records whose owner changed are not found on their new owner (404). Accept as a lab limitation (only change membership on an empty cluster), or add a simple "migrate then switch" step?
-3. **Q3 — Single router.** Acceptable for a lab, or run two routers?
-4. **Q4 — Hot single record.** The benchmark's 1-record case is the worst case on purpose. Is a per-field placement worth exploring later?
-5. **Q5 — Lease fencing gap.** Leave as a documented baseline gap, or store a lease epoch in the snapshot and check it inside `apply()`?
-6. **Q6 — Stale reads for availability.** Should a non-owner ever serve a read (marked stale) when the owner is down, or is 503 always right for this workload?
+| # | Question | Decision |
+|---|---|---|
+| Q1 | Disk full / log write error | Refuse commits with 503 `storage_unavailable` until restart; reads keep working; a commit caught mid-write in `fsync` mode has an unknown outcome |
+| Q2 | Node list changes move ownership but no data | Accepted lab limit: change the node list only on an empty cluster |
+| Q3 | Single router | Accepted for the lab (stateless, quick restart) |
+| Q4 | One very hot record | Future work; the 1-record benchmark case is the worst case on purpose |
+| Q5 | Lease fencing gap | Stays a documented gap of the S2 baseline |
+| Q6 | Stale reads from another node | Not possible without replication; revisit only with replication |
+| — | Outbox pattern + Kafka | Documented in §9 only. It keeps *other* systems in sync with us; it cannot give consistency and availability together (CAP still applies), and the write path must stay synchronous so agents get 200/409 at once |

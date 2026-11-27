@@ -153,3 +153,17 @@ Template:
 - Also decided in T1.2: a conflict entry for a log field carries the whole log as a JSON array in `current_value` (FR-S08 "current value"; no role reads a log field, so this case is rare). `server/src/apply/tests.rs` is 451 lines (NFR-MAINT-07): one test per `apply()` branch, kept in one file so the branch → test table in `evidence/T1.2.md` maps to a single file.
 - Consequences: S3 (`OCC_RECORD`) notes agents can get 409s; S4/S5 (`field`) notes agents never do (`§9.1`).
 - Evidence: `evidence/T1.2.md` (slices 2–3).
+
+## ADR-020 — HLD review decisions: refuse commits when the log can't be written; lab limits accepted; Kafka documented only
+- Date / Status: 2026-11-27 / Accepted (owner, HLD review of `docs/HLD.md` draft 0.1)
+- Context: The HLD draft found gaps (`docs/HLD.md §11`). The owner also asked whether an outbox pattern with a background relay to Kafka would give both consistency and availability.
+- Decision:
+  1. **Log write failure (Q1):** a write/flush/fsync error marks the log unhealthy until restart; commits are refused with a new 503 `storage_unavailable` before validation; reads keep working (`DESIGN.md §3.7, §7`). Proven by a new T1.7 test with an injected failing writer.
+  2. **Membership change (Q2):** no data movement (NG-01); change the router's node list only on an empty cluster.
+  3. **Single router (Q3):** accepted for the lab; stateless, restart is quick.
+  4. **Hot single record (Q4):** future work; the 1-record benchmark case is the worst case on purpose.
+  5. **Lease fencing gap (Q5):** stays a documented gap of the S2 baseline (`DESIGN.md §6`).
+  6. **Stale reads (Q6):** dropped — with no replication no other node has a copy; revisit only with replication.
+  7. **Outbox / Kafka:** documentation only (`docs/HLD.md §9`). A change feed (relay tailing `commits.log` → Kafka, key = record id, event id = record id + record version) adds no new guarantees to the store; Kafka as a replicated log would give availability but is replication (NG-01) and would add a broker round trip to every commit. Neither is built.
+- Consequences: One new error code (`model.rs` `ErrorCode::StorageUnavailable`, test `error_codes_match_design_section_3_7`). A commit swapped in at the moment of a write error has an unknown outcome in `fsync` mode (same class as NG-12).
+- Evidence: `docs/HLD.md` draft 0.2; T1.7 write-error test when built.

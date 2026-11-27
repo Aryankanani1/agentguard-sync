@@ -130,6 +130,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
   - [ ] `make crash-test` (fsync): 0 acknowledged commits missing over 3 runs.
   - [ ] `async` run: loss reported (count) and ≤ one flush interval of commits.
   - [ ] SIGTERM → exit code 0, log flushed.
+  - [ ] Write-error test (injected failing writer, ADR-020): after a log write error, commits return 503 `storage_unavailable` without changing state, and GET still returns 200.
   - [ ] Replay timing for 1,000,000 generated lines recorded (target < 10 s, SHOULD).
 - **Evidence:** test output; crash test output for fsync ×3 and async ×1; replay timing.
 

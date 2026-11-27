@@ -190,6 +190,7 @@ From T4.3, `/stats` also has `"rate_limited_total": <n>` (0 when the limiter is 
 | `lease_invalid` | 423 | `lease`-mode commit without a valid lease owned by `agent_id` |
 | `rate_limited` | 429 | Rate limiting on (§16.3) and the agent's bucket is empty. Body adds `retry_after_ms`; header `Retry-After` (seconds, rounded up, ≥ 1) |
 | `node_unavailable` | 503 | Router only (§16.4): the record's owner node is marked down. Header `Retry-After: 1` |
+| `storage_unavailable` | 503 | The commit log can't be written (disk full, I/O error); commits are refused until restart, reads keep working (§7, ADR-020) |
 
 `304 Not Modified` (conditional GET, §16.1) is not an error: it has no body, only the `ETag` header.
 
@@ -289,6 +290,8 @@ Appends never cause a conflict in any mode.
 **Visibility before durability:** the CAS makes a commit visible to readers immediately; the WAL write happens after. So a GET can observe a commit that is not yet durable, and after a crash that commit can be gone. Acknowledged commits are never lost in `fsync` mode, and the contiguous-ack rule ensures no acknowledged commit depends on a lost one — but a reader may have acted on data that disappeared. This is a deliberate trade-off (no extra latency on reads); it is listed in §15 and discussed in curriculum S12.
 
 **Replay on startup:** read all lines; group by `rid`; sort by `rv`; apply in order starting from `create`. If rv *k+1* is missing, stop that record at *k* and log a warning (NFR-REL-03). Rebuild versions and `updated_by` exactly. Counters start at 0 after restart.
+
+**Write errors (ADR-020):** if a write, flush or fsync of the log fails (e.g. disk full), the writer marks the log unhealthy (an atomic flag) and stays unhealthy until the node restarts. While unhealthy, every commit is refused with 503 `storage_unavailable` **before** validation, so nothing changes in memory; GETs keep working. A commit that was already swapped in when the error hit: in `fsync` mode its waiting client gets 503 `storage_unavailable` and the outcome is unknown (the change is visible in memory but is not on disk, so a restart drops it) — the same class as a lost response (NG-12); in `async` mode it was already acknowledged and falls in the documented loss window. Recovery: free space, restart, replay. `none` mode has no log and is unaffected.
 
 **Shutdown:** on SIGINT/SIGTERM, stop accepting connections (`axum::serve(...).with_graceful_shutdown`), drain the channel, flush + fsync, exit 0.
 
@@ -472,7 +475,8 @@ Write pass/fail per invariant and details into the CSV row.
 - Visibility before durability: a GET can see a commit that is lost in a crash before it is fsynced (§7).
 - The crash test uses `kill -9`, which kills the process but not the OS: data already handed to the kernel survives it even without `fsync`. It proves the acknowledgement logic, not power-loss durability (that would need a VM hard reset or a fault-injecting filesystem; not done).
 - The lease check is not atomic with the CAS (§6); acceptable for the S2 baseline because TTL ≫ the check-to-CAS window.
-- Router (§16.4): no replication, so a down node's records are unavailable (503) until it restarts and replays its WAL; changing the node list moves ownership but no data.
+- Router (§16.4): no replication, so a down node's records are unavailable (503) until it restarts and replays its WAL; changing the node list moves ownership but no data, so change it only on an empty cluster (ADR-020).
+- A full disk or log I/O error makes the node refuse commits (503 `storage_unavailable`) until it is restarted (§7, ADR-020).
 - Rate limiter (§16.3): single node only; the per-agent map grows with distinct agent ids.
 
 ## 16. Learning extensions (Part 4: T4.1–T4.5)

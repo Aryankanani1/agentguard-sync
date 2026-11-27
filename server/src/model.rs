@@ -175,6 +175,7 @@ pub enum ErrorCode {
     LeaseInvalid,
     RateLimited,
     NodeUnavailable,
+    StorageUnavailable,
 }
 
 /// A key that is present maps to `Some`, even when its value is `null`.
@@ -277,6 +278,26 @@ mod tests {
                         "current_value": null, "updated_by": "enrichment-0" }"#;
         let entry: ConflictEntry = round_trip(text);
         assert_eq!(entry.current_value, Some(serde_json::Value::Null));
+    }
+
+    #[test]
+    fn error_codes_match_design_section_3_7() {
+        let codes = [
+            (ErrorCode::BadRequest, "bad_request"),
+            (ErrorCode::KindMismatch, "kind_mismatch"),
+            (ErrorCode::NotFound, "not_found"),
+            (ErrorCode::AlreadyExists, "already_exists"),
+            (ErrorCode::VersionConflict, "version_conflict"),
+            (ErrorCode::PayloadTooLarge, "payload_too_large"),
+            (ErrorCode::Locked, "locked"),
+            (ErrorCode::LeaseInvalid, "lease_invalid"),
+            (ErrorCode::RateLimited, "rate_limited"),
+            (ErrorCode::NodeUnavailable, "node_unavailable"),
+            (ErrorCode::StorageUnavailable, "storage_unavailable"),
+        ];
+        for (code, text) in codes {
+            assert_eq!(serde_json::to_value(code).unwrap(), json!(text));
+        }
     }
 
     #[test]
