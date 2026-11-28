@@ -57,6 +57,17 @@ bench:
 plots:
 	python3 bench/plot.py results
 
+# Throwaway PostgreSQL 18 cluster in data/pg on 127.0.0.1:55432 (T4.1, ADR-034).
+pg-up:
+	bash scripts/pg.sh up
+
+pg-down:
+	bash scripts/pg.sh down
+
+# Postgres modes vs AgentGuard fsync/async, concurrency {1,16,64} x records {1,64} -> results/pg/ (T4.1).
+bench-pg:
+	bash bench/pg/compare.sh
+
 # Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
 crash-test:
 	bash scripts/crash_test.sh
@@ -83,8 +94,5 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-pg-up:            ; @echo "TODO T4.1"
-pg-down:          ; @echo "TODO T4.1"
-bench-pg:         ; @echo "TODO T4.1"
 cluster-up:       ; @echo "TODO T4.4"
 cluster-down:     ; @echo "TODO T4.4"

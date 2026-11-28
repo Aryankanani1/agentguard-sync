@@ -560,9 +560,9 @@ fn take(state: u64, now_ms: u32, rps: u32, burst: u32) -> (u64 /* next state */,
 
 ### 16.5 Postgres baseline (FR-B09, T4.1)
 
-- **Database:** PostgreSQL 18 from `docker-compose.yml` (service `pg`, image `postgres:18`, `POSTGRES_HOST_AUTH_METHOD=trust`, port `127.0.0.1:5432:5432`, a named volume) or a native install. No passwords in the repo (NFR-SEC-04). Makefile: `pg-up`, `pg-down`, `bench-pg`.
+- **Database:** a throwaway PostgreSQL 18 cluster made with the local binaries by `scripts/pg.sh` (`initdb` into git-ignored `data/pg/`, trust auth, TCP `127.0.0.1:55432` only, no Unix socket), so it never touches a server already on 5432 (ADR-034). No passwords in the repo (NFR-SEC-04). Makefile: `pg-up`, `pg-down`, `bench-pg`.
 - **Schema** (`bench/pg/schema.sql`): `CREATE TABLE counters (record_id text PRIMARY KEY, value bigint NOT NULL, version bigint NOT NULL);`, seeded with `--records N` rows (`value = 0`, `version = 1`).
-- **Workload:** `loadgen --target pg --pg-url postgres://postgres@127.0.0.1:5432/postgres --pg-mode <mode> --records N --concurrency C --duration-s 10`, one `tokio-postgres` connection per worker. Each operation increments one seeded-random record by 1:
+- **Workload:** `loadgen --target pg --pg-url postgres://postgres@127.0.0.1:55432/postgres --pg-mode <mode> --records N --concurrency C --duration-s 10`, one `tokio-postgres` connection per worker. Each operation increments one seeded-random record by 1 — the HTTP `rmw` target picks its record the same way (`pick.rs`, ADR-034):
 
 | Mode | Statements | On conflict |
 |---|---|---|

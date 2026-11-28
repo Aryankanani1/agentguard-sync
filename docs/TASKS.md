@@ -35,7 +35,7 @@ Rules (from `CLAUDE.md`):
 - [ ] T3.5 README
 - [ ] T3.6 Final verification + claims audit
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
-- [ ] T4.1 Postgres baseline (isolation, locking, indexes)
+- [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
 - [ ] T4.2 Conditional GET + version-validated client cache
 - [ ] T4.3 Token-bucket rate limiter
 - [ ] T4.4 Consistent-hash router + health checks + load-balancing lab
@@ -297,12 +297,12 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T1.9
 - **Build:** per `DESIGN.md §16.5` — `docker-compose.yml` (or native Postgres 18), `bench/pg/schema.sql`, `src/bin/loadgen/pg.rs` with `--target pg --pg-url --pg-mode unsafe|for-update|version|serializable`, `make pg-up` / `pg-down` / `bench-pg`, `results/pg/compare.csv`. Pin `tokio-postgres`.
 - **Done when** (S29 = items 1–3, S31 = items 4–6):
-  - [ ] 1. Postgres is up and seeded; `EXPLAIN` of the read query shows an index scan on the primary key.
-  - [ ] 2. `unsafe` at concurrency 16 on 1 record loses updates (count > 0) — negative control.
-  - [ ] 3. `for-update` loses 0 updates at concurrency 1/16/64.
-  - [ ] 4. `version` and `serializable` lose 0 updates; retries are counted; `serializable` retries only on SQLSTATE 40001.
-  - [ ] 5. Comparison table (throughput, p50, p99, retries per op) for the four modes and AgentGuard `fsync`/`async` on the grid concurrency {1, 16, 64} × records {1, 64}, with machine info.
-  - [ ] 6. Fairness caveats written next to the table (durability settings, connections, round trips).
+  - [x] 1. Postgres is up and seeded; `EXPLAIN` of the read query shows an index scan on the primary key.
+  - [x] 2. `unsafe` at concurrency 16 on 1 record loses updates (count > 0) — negative control.
+  - [x] 3. `for-update` loses 0 updates at concurrency 1/16/64.
+  - [x] 4. `version` and `serializable` lose 0 updates; retries are counted; `serializable` retries only on SQLSTATE 40001.
+  - [x] 5. Comparison table (throughput, p50, p99, retries per op) for the four modes and AgentGuard `fsync`/`async` on the grid concurrency {1, 16, 64} × records {1, 64}, with machine info.
+  - [x] 6. Fairness caveats written next to the table (durability settings, connections, round trips).
 - **Evidence:** `EXPLAIN` output; lost-update counts per mode; the comparison table; Postgres and `tokio-postgres` versions.
 
 ### T4.2 — Conditional GET + version-validated client cache

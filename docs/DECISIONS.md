@@ -299,3 +299,15 @@ Template:
   2. **Output directories:** quick → `results/quick/`, replaced on every run and git-ignored. Full → `results/`, and `bench/run_matrix.sh full` refuses to start while `results/runs.csv` exists, so two matrices are never mixed. A fresh clone that holds the committed full results can still run `make bench-quick` (NFR-REP-03).
   3. **One JVM per matrix** (`Main matrix --preset`). A failed run aborts the matrix (exit 1). `metadata.json` is written once at the end and describes the matrix: preset, model, run ids, git SHA and dirty flag, tools, machine. `bench/run_matrix.sh` prints the wall time.
 - Evidence: `evidence/T3.1.md`.
+
+## ADR-034 — Postgres baseline details settled while building T4.1
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Context: on this machine PostgreSQL 18.0 is installed natively and running on 5432, with password auth (the owner's server), and the Docker daemon is not running. `DESIGN.md §16.5` allows "a native install".
+- Decision:
+  1. **A throwaway native cluster, no Docker:** `scripts/pg.sh up` runs `initdb` into git-ignored `data/pg/` with trust auth (no password anywhere, NFR-SEC-04) and starts it on TCP `127.0.0.1:55432` only, with Unix sockets off. `down` stops it. The owner's server is never touched. No `docker-compose.yml` is added, because it could not be tested here (NG-10 still allows one later).
+  2. **Same record choice for both targets:** each increment picks its record with a seeded splitmix64 stream per `(seed, worker)` (`loadgen/pick.rs`). The HTTP `rmw` target used `worker % records`, which gives every worker its own record at 64 records; both now use the seeded pick, so contention is comparable. T1.9 measured only 1 record, where the two rules are identical, so its evidence stands.
+  3. **Retry and error accounting:** `version` retries when 0 rows were updated. `serializable` retries only on SQLSTATE 40001 (`T_R_SERIALIZATION_FAILURE`); any other error is counted in `errors` and printed. Lost updates = acknowledged increments − Σ value. They fail the run except in `unsafe`, the negative control.
+  4. **The plan is checked after ANALYZE** at the grid's sizes and at 10,000 rows (`results/pg/explain.txt`).
+  5. **Versions:** PostgreSQL 18.0 (local binaries), `tokio-postgres` 0.7.18 (pinned in `Cargo.lock`).
+- Consequences: fairness caveats are listed next to the comparison table (`evidence/T4.1.md`). In particular, PostgreSQL's default `wal_sync_method=open_datasync` on macOS does not flush the drive cache, while AgentGuard's `fsync` mode uses `F_FULLFSYNC`, which does.
+- Evidence: `evidence/T4.1.md`.

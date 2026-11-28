@@ -7,12 +7,17 @@
 //!   checks at the end that no increment was lost.
 //! - `append`: commits that only append to a log field (never conflict).
 //! - `populate`: creates N records × 20 fields (for the memory measurement).
+//! - `--target pg`: the `rmw` increment against PostgreSQL instead (T4.1, `pg.rs`).
+//!
+//! An increment picks its record with a seeded RNG (`pick.rs`), the same way for both targets.
 //!
 //! The loop is closed (a worker sends its next request only after the last one
 //! answered), so it would under-report the tail if the server were overloaded
 //! (coordinated omission); see `evidence/T1.9.md`.
 
 mod http;
+mod pg;
+mod pick;
 mod report;
 
 use agentguard::model::{CommitRequest, CreateRecordRequest, FieldInit, Kind, Mode, Op};
@@ -42,12 +47,31 @@ struct Cli {
     /// How long `rmw` / `append` run.
     #[arg(long, default_value_t = 10)]
     duration_s: u64,
-    /// Records the workers share (worker i uses record i % records); 1 = one hot record.
+    /// Records the workers share; `rmw` picks one per increment with a seeded RNG
+    /// (`append`: worker i uses record i % records). 1 = one hot record.
     #[arg(long, default_value_t = 1)]
     records: usize,
+    /// Seed of the record choice.
+    #[arg(long, default_value_t = 1)]
+    seed: u64,
+    /// `http`: the AgentGuard server at `--url`; `pg`: PostgreSQL at `--pg-url` (rmw only).
+    #[arg(long, value_enum, default_value_t = Target::Http)]
+    target: Target,
+    /// PostgreSQL connection URL (`--target pg`; trust auth, no password: NFR-SEC-04).
+    #[arg(long, default_value = "postgres://postgres@127.0.0.1:55432/postgres")]
+    pg_url: String,
+    /// PostgreSQL concurrency mode (`--target pg`).
+    #[arg(long, value_enum, default_value_t = pg::PgMode::ForUpdate)]
+    pg_mode: pg::PgMode,
     /// Records `populate` creates.
     #[arg(long, default_value_t = 10_000)]
     populate: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Target {
+    Http,
+    Pg,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -58,14 +82,15 @@ enum LoadMode {
 }
 
 #[derive(Default)]
-struct Worker {
-    done: u64,
-    conflicts: u64,
-    errors: u64,
+pub struct Worker {
+    pub done: u64,
+    /// 409s (`http`), or version mismatches / SQLSTATE 40001 (`pg`): each one is a retry.
+    pub conflicts: u64,
+    pub errors: u64,
     /// Successful operation latency in µs (for `rmw`: GET → 200, retries included).
-    op_us: Vec<u64>,
-    /// Every commit request's round trip in µs (200 or 409).
-    commit_us: Vec<u64>,
+    pub op_us: Vec<u64>,
+    /// Every commit request's round trip in µs (200 or 409; `http` only).
+    pub commit_us: Vec<u64>,
 }
 
 #[tokio::main]
@@ -83,6 +108,20 @@ async fn main() -> ExitCode {
 async fn run(cli: &Cli) -> Result<(), Error> {
     if cli.concurrency == 0 || cli.records == 0 {
         return Err("--concurrency and --records must be at least 1".into());
+    }
+    if cli.target == Target::Pg {
+        if cli.mode != LoadMode::Rmw {
+            return Err("--target pg supports --mode rmw only".into());
+        }
+        return pg::run(
+            &cli.pg_url,
+            cli.pg_mode,
+            cli.concurrency,
+            cli.records,
+            cli.seed,
+            cli.duration_s,
+        )
+        .await;
     }
     let client = Client::new(&cli.url)?;
     let run_id = format!("{:08x}", rand::random::<u32>());
@@ -146,12 +185,16 @@ async fn timed(client: &Client, cli: &Cli, run_id: &str) -> Result<(), Error> {
     let started = Instant::now();
     let deadline = started + Duration::from_secs(cli.duration_s);
     let mut tasks = Vec::new();
+    let ids: Arc<Vec<String>> = Arc::new((0..cli.records).map(|i| record(run_id, i)).collect());
     for w in 0..cli.concurrency {
-        let (client, id, mode) = (client.clone(), record(run_id, w % cli.records), cli.mode);
+        let (client, ids, mode, seed) = (client.clone(), Arc::clone(&ids), cli.mode, cli.seed);
         tasks.push(tokio::spawn(async move {
             match mode {
-                LoadMode::Rmw => rmw_worker(client, id, w, incarnation, deadline).await,
-                _ => append_worker(client, id, w, incarnation, deadline).await,
+                LoadMode::Rmw => rmw_worker(client, ids, seed, w, incarnation, deadline).await,
+                _ => {
+                    let id = ids[w % ids.len()].clone();
+                    append_worker(client, id, w, incarnation, deadline).await
+                }
             }
         }));
     }
@@ -208,16 +251,19 @@ async fn timed(client: &Client, cli: &Cli, run_id: &str) -> Result<(), Error> {
 
 async fn rmw_worker(
     client: Client,
-    id: String,
+    ids: Arc<Vec<String>>,
+    seed: u64,
     w: usize,
     incarnation: u64,
     deadline: Instant,
 ) -> Worker {
     let mut r = Worker::default();
+    let mut picker = pick::Picker::new(seed, w);
     'tasks: while Instant::now() < deadline {
+        let id = &ids[picker.next(ids.len())];
         let start = Instant::now();
         loop {
-            let view = match client.get(&id, "balance").await {
+            let view = match client.get(id, "balance").await {
                 Ok(view) => view,
                 Err(_) => {
                     r.errors += 1;
@@ -234,7 +280,7 @@ async fn rmw_worker(
             }];
             let req = commit_request(w, r.done, incarnation, Mode::Field, read_set, ops);
             let sent = Instant::now();
-            match client.commit(&id, &req).await {
+            match client.commit(id, &req).await {
                 Ok(Outcome::Committed) => {
                     r.commit_us.push(sent.elapsed().as_micros() as u64);
                     r.op_us.push(start.elapsed().as_micros() as u64);

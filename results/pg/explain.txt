@@ -1,0 +1,9 @@
+EVIDENCE pg explain (records=1):
+Seq Scan on counters  (cost=0.00..1.01 rows=1 width=8)
+  Filter: (record_id = 'r-0'::text)
+EVIDENCE pg explain (records=64):
+Seq Scan on counters  (cost=0.00..1.80 rows=1 width=8)
+  Filter: (record_id = 'r-0'::text)
+EVIDENCE pg explain (records=10000):
+Index Scan using counters_pkey on counters  (cost=0.29..8.30 rows=1 width=8)
+  Index Cond: (record_id = 'r-0'::text)
