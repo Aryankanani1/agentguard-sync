@@ -205,7 +205,7 @@ make cluster-up        # 3 nodes + router (ROUTER_PORT / NODE_PORT_BASE to move 
 - **Read sets are declared by agents.** An agent that under-declares can commit stale work.
 - **The simulator is a model, not a measurement** (NFR-DOC-04):
   - LLM latency (TTFT U(300, 800) ms, 40–80 tokens/s) and token counts come from `docs/DESIGN.md §9.3`.
-  - The rebase output ratio **0.3** is an assumption (§9.4); no real-LLM calibration was done (FR-B10).
+  - The rebase output ratio **0.3** is an assumption (§9.4). One real-LLM calibration (Claude Haiku 4.5, 20 tasks, `results/calibration/`, `evidence/T2.7.md`) measured 0.286 when the model outputs only the changed sentences (0.09–0.63 by role), but **1.003** when it outputs the whole revised text. With whole-text revisions a rebase saves no output tokens at all (ADR-041).
   - Prompts contain only the read-set fields, which makes full regeneration cheap in tokens (ADR-032).
   - There is no pricing model: token cost counts input and output tokens equally.
 - **Synthetic workload:** CRM data with 5 fixed roles; one machine; one run per configuration and seed.

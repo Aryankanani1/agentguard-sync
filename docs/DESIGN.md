@@ -394,7 +394,7 @@ rebase_output_tokens = ceil(previous_output_tokens * rebase_output_ratio)   (def
 latency              = same formula with rebase_output_tokens
 ```
 
-The 0.3 ratio is an **assumption**; FR-B10 (real LLM calibration) can replace it. It must be listed in the README limitations.
+The 0.3 ratio is an **assumption**, listed in the README limitations. Calibrated with Claude Haiku 4.5 on 20 tasks (T2.7, `results/calibration/`): a revision that outputs only the changed sentences measured **0.286** (0.09–0.63 by role); one that outputs the whole revised text measured **1.003**. The default stays 0.3 as a model of the minimal revision (ADR-041).
 
 ### 9.5 Real LLM (COULD)
 

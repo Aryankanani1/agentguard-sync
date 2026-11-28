@@ -1,0 +1,20 @@
+{
+  "model" : "claude-haiku-4-5-20251001",
+  "langchain4j" : "1.24.1",
+  "seed" : 1,
+  "prices_usd_per_mtok_illustrative" : {
+    "output" : "5.00",
+    "input" : "1.00"
+  },
+  "budget_usd" : 2.0,
+  "result" : {
+    "tasks" : 20,
+    "full_out" : 4819,
+    "rebase_out" : 4833,
+    "edits_out" : 1378,
+    "rebase_ratio" : 1.0029051670471052,
+    "edits_ratio" : 0.28595144220792695,
+    "spent_usd" : 0.068808,
+    "stopped_by_budget" : false
+  }
+}

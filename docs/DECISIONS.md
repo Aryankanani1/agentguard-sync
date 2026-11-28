@@ -393,3 +393,17 @@ Template:
      - (b) only the changed sentences, the cheapest possible revision.
      No server is needed. Each task (roles round-robin, seeded) forces a conflict on the last field of its read set.
 - Evidence: `evidence/T2.7.md`.
+
+## ADR-041 — Keep the default rebase ratio 0.3 after calibration (T2.7)
+- Date / Status: 2026-11-28 / Accepted (decided from the data; consistent with the owner's ADR-032)
+- Context: `make calibrate` with Claude Haiku 4.5 on 20 tasks (`results/calibration/`):
+  - a revision that outputs **only the changed sentences** used 0.286 of the full generation's output tokens (1,378 / 4,819). By role this ranges from 0.09 (email, notes: long texts, one changed fact) to 0.40–0.63 (billing, tier, enrichment: short texts where most sentences mention the changed field);
+  - a revision that outputs **the whole revised text** used 1.003 (4,833 / 4,819), between 0.98 and 1.03 on every task.
+- Decision:
+  - Keep `--rebase-ratio 0.3` as the default and do not rerun the matrix. The measured minimal-revision ratio (0.286) supports 0.3 as a model of an edits-style rebase, and ADR-032 kept the token model for the benchmark.
+  - Document the other measurement next to it: `LangChainLlm.rebase` asks for the whole revised text (what S5 stores), and that saves no output tokens. With a real model S5's token cost would rise further above S4's, so H3 stays refuted, and its latency gain would depend on output length (the measured whole-text revisions were still faster than the full calls: median 1.5–3.4 s vs 2.2–5.2 s by role).
+- Consequences:
+  - `DESIGN.md §9.4`, the README limitations and the `HLD.md` trade-off row cite the measured ratios.
+  - Limits: one model, 20 tasks, one seed, temperature 0, illustrative prices.
+  - The prompts give the balance in raw cents without a unit, and the model read it as dollars (`results/calibration/samples.txt`). That doesn't affect the token ratio.
+- Evidence: `evidence/T2.7.md`.

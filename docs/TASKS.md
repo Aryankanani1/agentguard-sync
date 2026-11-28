@@ -26,7 +26,7 @@ Rules (from `CLAUDE.md`):
 - [x] T2.4 Strategies S0–S5 + retry policy (done 2026-11-27 — `evidence/T2.4.md`)
 - [x] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI (done 2026-11-27 — `evidence/T2.5.md`)
 - [x] T2.6 Smoke run of all strategies (done 2026-11-27 — `evidence/T2.6.md`)
-- [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
+- [x] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum (done 2026-11-28 — `evidence/T2.7.md`)
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
 - [x] T3.1 Matrix runner + presets + metadata (done 2026-11-27 — `evidence/T3.1.md`)
 - [x] T3.2 Run full matrix (done 2026-11-28 — `evidence/T3.2.md`)
@@ -220,7 +220,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.6 and all Part 3 MUST tasks
 - **Build:** `LangChainLlm` per `DESIGN.md §9.5`; `--llm real --llm-provider … --budget-usd 2.00`; calibration command running ≥ 20 tasks with forced conflicts, measuring rebase/full output token ratio.
 - **Done when:**
-  - [ ] Calibration finishes under budget; measured ratio recorded; `DECISIONS.md` entry on whether to change the default 0.3.
+  - [x] Calibration finishes under budget; measured ratio recorded; `DECISIONS.md` entry on whether to change the default 0.3.
 - **Evidence:** run output, spend, measured ratio, LangChain4j version.
 
 ---
