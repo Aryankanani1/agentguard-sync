@@ -41,7 +41,7 @@ public final class Matrix {
                 for (int records : p.records()) {
                     for (String strategy : Strategy.NAMES) {
                         runs.add(new RunConfig(strategy, agents, records, p.tasksPerAgent(), seed, p.timeScale(),
-                                TokenModel.DEFAULT, LlmMode.SIMULATED, url, out));
+                                TokenModel.DEFAULT, LlmMode.SIMULATED, url, out, 0));
                     }
                 }
             }

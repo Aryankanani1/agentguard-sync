@@ -13,7 +13,7 @@ import java.util.Map;
 /** The flags of {@code run} (FR-B01): {@code --name value} or {@code --name=value}. */
 public record RunConfig(
         String strategy, int agents, int records, int tasksPerAgent, long seed, double timeScale,
-        TokenModel model, LlmMode llm, URI url, Path out) {
+        TokenModel model, LlmMode llm, URI url, Path out, int clientCacheSize) {
 
     private record Flag(String defaultValue, String help) {}
 
@@ -34,6 +34,7 @@ public record RunConfig(
         FLAGS.put("--llm", new Flag("simulated", "simulated|real (real is not built: FR-A06)"));
         FLAGS.put("--url", new Flag("http://127.0.0.1:8080", "server base URL; the run resets it"));
         FLAGS.put("--out", new Flag("results", "output dir: runs.csv, events/<run-id>.jsonl, metadata.json"));
+        FLAGS.put("--client-cache-size", new Flag("0", "GET cache entries, revalidated by ETag (0 = off, FR-A09)"));
     }
 
     public static RunConfig parse(List<String> args) {
@@ -70,7 +71,8 @@ public record RunConfig(
                 TokenModel.DEFAULT.rebaseInstructionTokens());
         return new RunConfig(strategy, positive(values, "--agents"), positive(values, "--records"),
                 positive(values, "--tasks-per-agent"), Long.parseLong(values.get("--seed")), timeScale, model,
-                LlmMode.fromFlag(values.get("--llm")), URI.create(values.get("--url")), Path.of(values.get("--out")));
+                LlmMode.fromFlag(values.get("--llm")), URI.create(values.get("--url")), Path.of(values.get("--out")),
+                nonNegative(values, "--client-cache-size"));
     }
 
     public static String help() {
@@ -93,6 +95,7 @@ public record RunConfig(
         map.put("llm", llm.flag());
         map.put("url", url.toString());
         map.put("out", out.toString());
+        map.put("client_cache_size", clientCacheSize);
         return map;
     }
 
@@ -102,6 +105,19 @@ public record RunConfig(
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(name + " must be a number, got " + values.get(name));
         }
+    }
+
+    private static int nonNegative(Map<String, String> values, String name) {
+        int n;
+        try {
+            n = Integer.parseInt(values.get(name));
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException(name + " must be an integer, got " + values.get(name));
+        }
+        if (n < 0) {
+            throw new IllegalArgumentException(name + " must be >= 0, got " + n);
+        }
+        return n;
     }
 
     private static int positive(Map<String, String> values, String name) {

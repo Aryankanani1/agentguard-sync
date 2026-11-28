@@ -54,6 +54,10 @@ public final class ApiClient implements RecordApi {
     private final Backoff backoff;
     private final Sleeper sleeper;
     private final AtomicLong draws = new AtomicLong();
+    private final VersionedRecordCache cache; // null when off
+    private final CacheListener cacheListener;
+    private final AtomicLong cacheHits = new AtomicLong();
+    private final AtomicLong cacheMisses = new AtomicLong();
 
     public ApiClient(URI base) {
         this(base, Json.MAPPER);
@@ -64,20 +68,41 @@ public final class ApiClient implements RecordApi {
     }
 
     public ApiClient(URI base, JsonMapper json, Backoff backoff) {
+        this(base, json, backoff, 0, CacheListener.NONE);
+    }
+
+    /** {@code cacheCapacity} 0 = no cache; otherwise GETs are revalidated with {@code If-None-Match} (§16.2). */
+    public ApiClient(URI base, JsonMapper json, Backoff backoff, int cacheCapacity, CacheListener cacheListener) {
         this(HttpClient.newBuilder()
                         // The server speaks HTTP/1.1; this skips the h2c upgrade attempt.
                         .version(HttpClient.Version.HTTP_1_1)
                         .connectTimeout(CONNECT_TIMEOUT)
                         .build(),
-                base, json, backoff, Thread::sleep);
+                base, json, backoff, Thread::sleep, cacheCapacity, cacheListener);
     }
 
-    ApiClient(HttpClient http, URI base, JsonMapper json, Backoff backoff, Sleeper sleeper) {
+    ApiClient(HttpClient http, URI base, JsonMapper json, Backoff backoff, Sleeper sleeper,
+            int cacheCapacity, CacheListener cacheListener) {
+        if (cacheCapacity < 0) {
+            throw new IllegalArgumentException("cache capacity must be >= 0, got " + cacheCapacity);
+        }
         this.http = http;
         this.base = base.toString().replaceAll("/+$", "");
         this.json = json;
         this.backoff = backoff;
         this.sleeper = sleeper;
+        this.cache = cacheCapacity == 0 ? null : new VersionedRecordCache(cacheCapacity);
+        this.cacheListener = cacheListener;
+    }
+
+    /** GETs answered 304 from the cache. */
+    public long cacheHits() {
+        return cacheHits.get();
+    }
+
+    /** GETs answered 200 while the cache was on (first read or a changed record). */
+    public long cacheMisses() {
+        return cacheMisses.get();
     }
 
     /** {@code GET /health}: true on 200, false when nothing answers. */
@@ -110,7 +135,22 @@ public final class ApiClient implements RecordApi {
         if (logTail != null) {
             query.add("log_tail=" + logTail);
         }
-        return expect(send("GET", "/records/" + id + query, null), 200, RecordView.class);
+        String path = "/records/" + id + query;
+        if (cache == null) {
+            return expect(send("GET", path, null), 200, RecordView.class);
+        }
+        VersionedRecordCache.Entry cached = cache.get(path);
+        var response = send("GET", path, null, cached == null ? null : cached.etag());
+        if (response.statusCode() == 304 && cached != null) {
+            cacheHits.incrementAndGet();
+            cacheListener.accessed(path, true);
+            return cached.view();
+        }
+        RecordView view = expect(response, 200, RecordView.class);
+        response.headers().firstValue("ETag").ifPresent(tag -> cache.put(path, tag, view));
+        cacheMisses.incrementAndGet();
+        cacheListener.accessed(path, false);
+        return view;
     }
 
     /** {@code POST /records/{id}/commit} → committed (200) or a version conflict (409). */
@@ -165,7 +205,15 @@ public final class ApiClient implements RecordApi {
 
     private HttpResponse<String> send(String method, String path, Object body)
             throws IOException, InterruptedException {
+        return send(method, path, body, null);
+    }
+
+    private HttpResponse<String> send(String method, String path, Object body, String ifNoneMatch)
+            throws IOException, InterruptedException {
         var request = HttpRequest.newBuilder(URI.create(base + path)).timeout(REQUEST_TIMEOUT);
+        if (ifNoneMatch != null) {
+            request.header("If-None-Match", ifNoneMatch);
+        }
         if (body == null) {
             request.method(method, HttpRequest.BodyPublishers.noBody());
         } else {

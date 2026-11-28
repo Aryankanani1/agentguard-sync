@@ -5,6 +5,7 @@ import dev.agentguard.client.Backoff;
 import dev.agentguard.client.Json;
 import dev.agentguard.client.dto.RecordView;
 import dev.agentguard.client.dto.StatsResponse;
+import dev.agentguard.strategy.Event;
 import dev.agentguard.strategy.RetryPolicy;
 import dev.agentguard.strategy.Strategy;
 import dev.agentguard.strategy.TaskContext;
@@ -48,15 +49,23 @@ public final class Runner {
                 + "-s" + cfg.seed() + "-" + STAMP.format(started);
         console.println("run " + runId + " " + Json.MAPPER.writeValueAsString(cfg.describe()));
 
-        var client = new ApiClient(cfg.url(), Json.MAPPER, new Backoff(5, 25, 1_000, cfg.seed()));
-        client.reset();
-        List<SeedData.Customer> customers = SeedData.create(client, cfg.seed(), cfg.records());
-        Strategy strategy = Strategy.create(cfg.strategy());
         Path eventsFile = cfg.out().resolve("events").resolve(runId + ".jsonl");
         var results = new ConcurrentLinkedQueue<TaskResult>();
+        ApiClient client;
+        List<SeedData.Customer> customers;
+        StatsResponse stats;
+        var finals = new LinkedHashMap<String, RecordView>();
         try (var events = EventLog.open(eventsFile)) {
+            long runStartNs = System.nanoTime();
+            client = new ApiClient(cfg.url(), Json.MAPPER, new Backoff(5, 25, 1_000, cfg.seed()),
+                    cfg.clientCacheSize(), (path, hit) -> events.emit(new Event(
+                            (System.nanoTime() - runStartNs) / 1e6, "client", -1, 0,
+                            hit ? "cache_hit" : "cache_miss", Map.of("path", path))));
+            client.reset();
+            customers = SeedData.create(client, cfg.seed(), cfg.records());
+            Strategy strategy = Strategy.create(cfg.strategy());
             var ctx = new TaskContext(client, cfg.llm().client(cfg.model(), cfg.timeScale()), cfg.seed(),
-                    cfg.agents(), cfg.timeScale(), RetryPolicy.DEFAULT, events, System.nanoTime());
+                    cfg.agents(), cfg.timeScale(), RetryPolicy.DEFAULT, events, runStartNs);
             var futures = new ArrayList<Future<?>>();
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (int agent = 0; agent < cfg.agents(); agent++) {
@@ -72,13 +81,14 @@ public final class Runner {
             for (Future<?> f : futures) {
                 rethrowFailure(f);
             }
+            // Read the final state while the event log is open: with the client cache on, these
+            // GETs report cache events too.
+            stats = client.stats();
+            for (SeedData.Customer c : customers) {
+                finals.put(c.id(), client.get(c.id(), List.of(), 1000));
+            }
         }
 
-        StatsResponse stats = client.stats();
-        var finals = new LinkedHashMap<String, RecordView>();
-        for (SeedData.Customer c : customers) {
-            finals.put(c.id(), client.get(c.id(), List.of(), 1000));
-        }
         List<TaskResult> done = results.stream().sorted(Comparator.comparingLong(TaskResult::endNs)).toList();
         Invariants invariants = InvariantChecker.check(customers, Ledger.of(done), finals, stats.staleCommitsTotal());
         Path csv = cfg.out().resolve("runs.csv");
@@ -87,7 +97,7 @@ public final class Runner {
             metrics = MetricsCollector.collect(done, cfg.timeScale(), stats.staleCommitsTotal(),
                     new MetricsCollector.Baseline(metrics.tokensTotal(), metrics.makespanS()));
         }
-        CsvWriter.append(csv, row(runId, started, cfg, strategy, metrics, invariants));
+        CsvWriter.append(csv, row(runId, started, cfg, Strategy.create(cfg.strategy()), metrics, invariants));
         Metadata.write(cfg.out().resolve("metadata.json"), runId, cfg);
         console.printf("done %s: %d/%d tasks committed, %d conflicts, %d rebases, %d tokens, makespan %.1f s,"
                         + " I1 %s I2 %s I3 %s I4 %s%s%n",
@@ -95,6 +105,10 @@ public final class Runner {
                 metrics.tokensTotal(), metrics.makespanS(), pass(invariants.i1()), pass(invariants.i2()),
                 pass(invariants.i3()), pass(invariants.i4()),
                 invariants.details().isEmpty() ? "" : " (" + invariants.details() + ")");
+        if (cfg.clientCacheSize() > 0) {
+            console.printf("client cache (%d entries): %d hits, %d misses%n", cfg.clientCacheSize(),
+                    client.cacheHits(), client.cacheMisses());
+        }
         console.println("wrote " + csv + " and " + eventsFile);
         return new Outcome(runId, metrics, invariants, csv, eventsFile);
     }

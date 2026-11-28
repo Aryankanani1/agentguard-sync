@@ -2,6 +2,7 @@
 
 pub mod api;
 pub mod apply;
+pub mod etag;
 pub mod lease;
 pub mod model;
 pub mod stats;

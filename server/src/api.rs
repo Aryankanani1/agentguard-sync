@@ -3,6 +3,7 @@
 //! live here — they are in `apply.rs`.
 
 use crate::apply::{Rejection, validate_create};
+use crate::etag;
 use crate::model::{
     CommitRequest, CommitResponse, ConflictResponse, CreateRecordRequest, CreateRecordResponse,
     ErrorBody, ErrorCode, Field, FieldView, LeaseRequest, LeaseResponse, LockedBody, RecordView,
@@ -13,7 +14,7 @@ use crate::wal::writer::AckReceiver;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -120,11 +121,13 @@ struct GetParams {
     log_tail: Option<usize>,
 }
 
+/// `GET /records/{id}`: one snapshot; `ETag` on every 200, `If-None-Match` → 304 (§16.1).
 async fn get_record(
     State(st): State<AppState>,
     Path(id): Path<String>,
+    headers: HeaderMap,
     params: Result<Query<GetParams>, QueryRejection>,
-) -> Result<Json<RecordView>, ApiError> {
+) -> Result<Response, ApiError> {
     Span::current().record("record_id", id.as_str());
     let Query(params) = params.map_err(|r| ApiError::BadRequest(r.body_text()))?;
     let log_tail = params.log_tail.unwrap_or(DEFAULT_LOG_TAIL);
@@ -138,6 +141,15 @@ async fn get_record(
         .store
         .get(&id)
         .ok_or_else(|| ApiError::NotFound(format!("record {id:?} not found")))?;
+    let incarnation = st.store.incarnation();
+    let tag = etag::etag(incarnation, snapshot.record_version);
+    let sent = headers
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok());
+    if etag::if_none_match(sent, &tag) {
+        return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, tag)]).into_response());
+    }
     let wanted: Option<BTreeSet<&str>> = params.fields.as_deref().map(|list| {
         list.split(',')
             .map(str::trim)
@@ -150,12 +162,13 @@ async fn get_record(
         .filter(|(name, _)| wanted.as_ref().is_none_or(|w| w.contains(name.as_str())))
         .map(|(name, field)| (name.clone(), field_view(field, log_tail)))
         .collect();
-    Ok(Json(RecordView {
+    let view = RecordView {
         id,
         record_version: snapshot.record_version,
-        incarnation: st.store.incarnation(),
+        incarnation,
         fields,
-    }))
+    };
+    Ok(([(header::ETAG, tag)], Json(view)).into_response())
 }
 
 fn field_view(field: &Field, log_tail: usize) -> FieldView {

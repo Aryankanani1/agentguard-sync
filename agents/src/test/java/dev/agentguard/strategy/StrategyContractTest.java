@@ -52,8 +52,14 @@ class StrategyContractTest {
 
             assertEquals(appends, record.fields().get(SeedData.NOTES).length(), name + ": I2 holds for every strategy");
             assertEquals(1 + committed, record.recordVersion(), name + ": I4 record version");
+            if (name.equals("SERIAL") || name.equals("LEASE")) {
+                assertEquals(10, committed, name + ": never conflicts, so every task commits");
+            } else if (!name.equals("LWW")) {
+                // FR-C07: under contention an OCC task may exhaust its attempts; it must have used all 6.
+                assertTrue(results.stream().allMatch(r -> r.committed() || r.attempts() == 6),
+                        name + ": a task either commits or fails after 6 attempts");
+            }
             if (!name.equals("LWW")) {
-                assertEquals(10, committed, name + ": every task commits");
                 assertEquals(0, drift, name + ": I1 balance conserved");
                 assertEquals(0, stale, name + ": I3 no stale commits");
             }

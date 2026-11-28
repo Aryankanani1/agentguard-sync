@@ -36,7 +36,7 @@ Rules (from `CLAUDE.md`):
 - [ ] T3.6 Final verification + claims audit
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
 - [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
-- [ ] T4.2 Conditional GET + version-validated client cache
+- [x] T4.2 Conditional GET + version-validated client cache (done 2026-11-28 — `evidence/T4.2.md`)
 - [ ] T4.3 Token-bucket rate limiter
 - [ ] T4.4 Consistent-hash router + health checks + load-balancing lab
 - [ ] T4.5 High-level design document (`docs/HLD.md`)
@@ -310,11 +310,11 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T2.6
 - **Build:** server per `DESIGN.md §16.1` (S32); Java `VersionedRecordCache`, conditional GET in `ApiClient`, `--client-cache-size` per §16.2 (S33).
 - **Done when:**
-  - [ ] Rust tests: `ETag` = `"<incarnation>.<record_version>"` on every 200; exact, list, `W/`-prefixed and `*` matches → 304 with `ETag` and empty body; non-matching → 200; after a commit the old ETag → 200 with the new ETag.
-  - [ ] curl transcript: 200 → 304 → commit → 200.
-  - [ ] Java tests: LRU evicts the least recently used entry at capacity; `get` refreshes recency; 16 virtual threads with no lost or corrupt entries; no `synchronized`.
-  - [ ] Integration test: the second GET of an unchanged record is a 304 and returns the cached body.
-  - [ ] Smoke: S0 `tokens_total` identical with the cache on and off (same seed); S5 with the cache on passes I1–I4; hit/miss totals reported.
+  - [x] Rust tests: `ETag` = `"<incarnation>.<record_version>"` on every 200; exact, list, `W/`-prefixed and `*` matches → 304 with `ETag` and empty body; non-matching → 200; after a commit the old ETag → 200 with the new ETag.
+  - [x] curl transcript: 200 → 304 → commit → 200.
+  - [x] Java tests: LRU evicts the least recently used entry at capacity; `get` refreshes recency; 16 virtual threads with no lost or corrupt entries; no `synchronized`.
+  - [x] Integration test: the second GET of an unchanged record is a 304 and returns the cached body.
+  - [x] Smoke: S0 `tokens_total` identical with the cache on and off (same seed); S5 with the cache on passes I1–I4; hit/miss totals reported.
 - **Evidence:** test output; curl transcript; smoke comparison table.
 
 ### T4.3 — Token-bucket rate limiter

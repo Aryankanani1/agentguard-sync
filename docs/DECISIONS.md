@@ -311,3 +311,20 @@ Template:
   5. **Versions:** PostgreSQL 18.0 (local binaries), `tokio-postgres` 0.7.18 (pinned in `Cargo.lock`).
 - Consequences: fairness caveats are listed next to the comparison table (`evidence/T4.1.md`). In particular, PostgreSQL's default `wal_sync_method=open_datasync` on macOS does not flush the drive cache, while AgentGuard's `fsync` mode uses `F_FULLFSYNC`, which does.
 - Evidence: `evidence/T4.1.md`.
+
+## ADR-035 — Conditional GET and client cache details settled while building T4.2
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **Server:**
+     - `etag.rs` holds the validator `"<incarnation>.<record_version>"` and a pure `If-None-Match` matcher, unit-tested: comma lists, several headers, `W/` ignored, `*` matches an existing record.
+     - `get_record` checks the header after the snapshot is loaded, so a 404 stays a 404 even with `*`.
+     - The ETag header is passed as a `String` to axum's header tuple, which would answer 500 on an invalid value. That cannot happen (digits, a dot, quotes), and this avoids an `unwrap`.
+  2. **Client:**
+     - `ApiClient(…, cacheCapacity, CacheListener)`; capacity 0 (default) = no cache and no conditional header.
+     - A 200 replaces the entry, keyed by path + query, with the response's `ETag`. A 304 counts a hit and returns the cached record.
+     - `cacheHits()` / `cacheMisses()` are atomic counters.
+  3. **Run:**
+     - `--client-cache-size N` (default 0). The `runs.csv` columns are unchanged (§16.2); the size goes into `metadata.json` (`config.client_cache_size`) and the console prints the hit/miss totals.
+     - Cache events are logged as `cache_hit` / `cache_miss` with `agent: "client"`, `task: -1`, and the path. The client does not know which agent called it.
+     - The run's final `/stats` and record reads now happen while the event log is still open (the first cache-on run failed with "Stream closed" because they ran after it was closed).
+- Evidence: `evidence/T4.2.md`.

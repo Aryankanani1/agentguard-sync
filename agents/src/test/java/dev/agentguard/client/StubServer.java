@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 final class StubServer implements AutoCloseable {
 
-    record Seen(String method, String pathAndQuery, String contentType, String body) {}
+    record Seen(String method, String pathAndQuery, String contentType, String body, String ifNoneMatch) {}
 
     private record Reply(int status, String body, Map<String, String> headers) {}
 
@@ -32,7 +32,8 @@ final class StubServer implements AutoCloseable {
         server.createContext("/", exchange -> {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             seen.set(new Seen(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
-                    exchange.getRequestHeaders().getFirst("Content-Type"), body));
+                    exchange.getRequestHeaders().getFirst("Content-Type"), body,
+                    exchange.getRequestHeaders().getFirst("If-None-Match")));
             requests.incrementAndGet();
             Reply next = queued.poll();
             Reply r = next != null ? next : reply.get();

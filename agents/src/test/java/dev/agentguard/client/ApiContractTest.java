@@ -293,6 +293,23 @@ class ApiContractTest {
     }
 
     @Test
+    void withTheCacheTheSecondGetOfAnUnchangedRecordIsA304ThatReturnsTheCachedBody() throws Exception {
+        var hits = new java.util.ArrayList<Boolean>();
+        var cached = new ApiClient(URI.create(System.getProperty("agentguard.url", ApiClient.DEFAULT_BASE.toString())),
+                Json.STRICT, Backoff.DEFAULT, 8, (path, hit) -> hits.add(hit));
+        RecordView first = cached.get(ID, List.of("tier", "balance"), null);
+        RecordView second = cached.get(ID, List.of("tier", "balance"), null);
+        assertEquals(first, second);
+        assertEquals(List.of(false, true), hits, "miss, then a 304 hit");
+        committed(CommitRequest.field("tier-0", "tier-0/1", incarnation, Map.of(), List.of(Op.set("tier", 1, "silver"))));
+        RecordView third = cached.get(ID, List.of("tier", "balance"), null);
+        assertEquals("silver", third.fields().get("tier").value().stringValue(), "a changed record is a full 200");
+        assertEquals(List.of(false, true, false), hits);
+        assertEquals(1, cached.cacheHits());
+        assertEquals(2, cached.cacheMisses());
+    }
+
+    @Test
     void resetClearsRecordsAndCounters() throws Exception {
         committed(CommitRequest.unchecked("a", "a/1", incarnation, Map.of(), List.of(Op.append("notes", "u"))));
         client.reset();

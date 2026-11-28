@@ -173,7 +173,8 @@ class ApiClientTest {
 
     /** A client that records its backoff sleeps instead of sleeping. */
     private ApiClient backingOff(Backoff backoff, List<Long> sleeps) {
-        return new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, backoff, sleeps::add);
+        return new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, backoff, sleeps::add, 0,
+                CacheListener.NONE);
     }
 
     @Test
@@ -223,6 +224,49 @@ class ApiClientTest {
         assertInstanceOf(ConflictResponse.class, backingOff(Backoff.DEFAULT, sleeps).commit("cust-1", commit()));
         assertEquals(1, stub.requests());
         assertTrue(sleeps.isEmpty());
+    }
+
+    private static final String VIEW = "{ \"id\": \"c-1\", \"record_version\": 4, \"incarnation\": 3, \"fields\": {} }";
+
+    @Test
+    void withACacheTheSecondGetRevalidatesAndA304ReturnsTheCachedRecord() throws Exception {
+        var seen = new ArrayList<Boolean>();
+        var cached = new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, Backoff.NONE, ms -> {},
+                8, (path, hit) -> seen.add(hit));
+        stub.then(200, VIEW, Map.of("ETag", "\"3.4\""));
+        var first = cached.get("c-1", List.of("tier"), null);
+        assertEquals(null, stub.last().ifNoneMatch(), "nothing cached yet");
+        stub.then(304, "", Map.of("ETag", "\"3.4\""));
+        var second = cached.get("c-1", List.of("tier"), null);
+        assertEquals("\"3.4\"", stub.last().ifNoneMatch());
+        assertEquals(first, second);
+        assertEquals(List.of(false, true), seen);
+        assertEquals(1, cached.cacheHits());
+        assertEquals(1, cached.cacheMisses());
+    }
+
+    @Test
+    void aChangedRecordIsA200ThatReplacesTheCachedEntry() throws Exception {
+        var cached = new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, Backoff.NONE, ms -> {},
+                8, CacheListener.NONE);
+        stub.then(200, VIEW, Map.of("ETag", "\"3.4\""));
+        cached.get("c-1");
+        stub.then(200, VIEW.replace("\"record_version\": 4", "\"record_version\": 5"), Map.of("ETag", "\"3.5\""));
+        assertEquals(5, cached.get("c-1").recordVersion());
+        stub.then(304, "", Map.of("ETag", "\"3.5\""));
+        assertEquals(5, cached.get("c-1").recordVersion());
+        assertEquals("\"3.5\"", stub.last().ifNoneMatch());
+        assertEquals(1, cached.cacheHits());
+        assertEquals(2, cached.cacheMisses());
+    }
+
+    @Test
+    void withoutACacheNoConditionalHeaderIsSent() throws Exception {
+        stub.reply(200, VIEW);
+        client.get("c-1");
+        client.get("c-1");
+        assertEquals(null, stub.last().ifNoneMatch());
+        assertEquals(0, client.cacheHits() + client.cacheMisses());
     }
 
     @Test

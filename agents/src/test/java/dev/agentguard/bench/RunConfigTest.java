@@ -25,6 +25,14 @@ class RunConfigTest {
         assertEquals(LlmMode.SIMULATED, c.llm());
         assertEquals("http://127.0.0.1:8080", c.url().toString());
         assertEquals("results", c.out().toString());
+        assertEquals(0, c.clientCacheSize(), "cache off by default");
+    }
+
+    @Test
+    void clientCacheSizeIsParsed() {
+        assertEquals(64, RunConfig.parse(List.of("--strategy", "SERIAL", "--client-cache-size", "64")).clientCacheSize());
+        assertThrows(IllegalArgumentException.class,
+                () -> RunConfig.parse(List.of("--strategy", "SERIAL", "--client-cache-size", "-1")));
     }
 
     @Test
@@ -51,7 +59,8 @@ class RunConfigTest {
     void helpListsEveryFlagWithItsDefault() {
         String help = RunConfig.help();
         for (String flag : List.of("--strategy", "--agents", "--records", "--tasks-per-agent", "--seed", "--time-scale",
-                "--ttft-min-ms", "--ttft-max-ms", "--tps-min", "--tps-max", "--rebase-ratio", "--llm", "--url", "--out")) {
+                "--ttft-min-ms", "--ttft-max-ms", "--tps-min", "--tps-max", "--rebase-ratio", "--llm", "--url", "--out",
+                "--client-cache-size")) {
             assertTrue(help.contains(flag), flag);
         }
         assertTrue(help.contains("(default: 0.05)"), help);
