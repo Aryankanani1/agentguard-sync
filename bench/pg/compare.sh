@@ -78,7 +78,7 @@ for line in open(sys.argv[1]):
         "errors": kv["errors"], "lost_updates": kv["lost_updates"],
     })
 with open(sys.argv[2], "w", newline="") as f:
-    w = csv.DictWriter(f, fieldnames=list(rows[0]))
+    w = csv.DictWriter(f, fieldnames=list(rows[0]), lineterminator="\n")
     w.writeheader()
     w.writerows(rows)
 print(f"compare.sh: {len(rows)} rows -> {sys.argv[2]}")
