@@ -24,7 +24,7 @@ Rules (from `CLAUDE.md`):
 - [x] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled) (done 2026-11-27 — `evidence/T2.2.md`)
 - [x] T2.3 Roles, task generator, prompts, ops builders, seed data (done 2026-11-27 — `evidence/T2.3.md`)
 - [x] T2.4 Strategies S0–S5 + retry policy (done 2026-11-27 — `evidence/T2.4.md`)
-- [ ] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI
+- [x] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI (done 2026-11-27 — `evidence/T2.5.md`)
 - [ ] T2.6 Smoke run of all strategies
 - [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
@@ -198,9 +198,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.4
 - **Build:** `Runner` (virtual-thread executor, one agent per thread), `Ledger`, `MetricsCollector` (metrics per `DESIGN.md §11`, time in simulated seconds), `InvariantChecker` (I1–I4 per `DESIGN.md §12`), `CsvWriter`, `EventLog` (JSONL), `Main run …` CLI with `--help`.
 - **Done when:**
-  - [ ] `java -jar agents/target/agentguard-agents.jar run --strategy OCC_FIELD_REBASE --agents 4 --records 1 --tasks-per-agent 4 --seed 1 --time-scale 0.01` completes, appends a CSV row, writes a JSONL event log.
-  - [ ] Grep shows no `synchronized` in `agents/src/main` (NFR-MAINT-05).
-  - [ ] `--help` lists all flags with defaults.
+  - [x] `java -jar agents/target/agentguard-agents.jar run --strategy OCC_FIELD_REBASE --agents 4 --records 1 --tasks-per-agent 4 --seed 1 --time-scale 0.01` completes, appends a CSV row, writes a JSONL event log.
+  - [x] Grep shows no `synchronized` in `agents/src/main` (NFR-MAINT-05).
+  - [x] `--help` lists all flags with defaults.
 - **Evidence:** the command + its console output; the CSV header + row; first 10 JSONL events; grep output.
 
 ### T2.6 — Smoke run of all strategies

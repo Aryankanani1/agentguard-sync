@@ -267,3 +267,14 @@ Template:
   7. **Errors:** an `ApiException` (anything but 200/409/423 after retries) leaves `Strategy.run`; the runner (T2.5) decides what a run does with it.
   8. **Event log line:** `{t_ms, agent, task, attempt, type, data}`, with `t_ms` = wall ms since the run started. Types: `task_start`, `serial_gate`, `lease_wait`, `get`, `llm` (kind, tokens, simulated latency), `commit` (mode, outcome, conflicting fields), `retry` (next: rebase|regenerate, jitter), `lease_release`, `task_end`.
 - Evidence: `evidence/T2.4.md`.
+
+## ADR-030 — Runner, metrics and output details settled while building T2.5
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **CLI without a dependency:** `run` parses `--name value` / `--name=value` itself (picocli is optional in `§9.6`; not added). `--strategy` is required, every other flag has a default shown by `--help`. Exit 0 done, 1 run failed, 2 bad usage.
+  2. **A run:** `POST /admin/reset` → seed `--records` customers → one virtual thread per agent running its tasks in order → `/stats` → GET every record (`log_tail=1000`) → I1–I4 → metrics → one CSV row → `metadata.json`. An `IOException` or `ApiException` from any agent aborts the run with exit 1 and **no CSV row**; the event log so far stays.
+  3. **Ratios:** `token_cost_ratio` and `speedup` divide by the latest S0 row in `runs.csv` with the same seed, agents, records, tasks per agent and time scale. S0 is 1.0 itself; without a matching row the cells are empty. The matrix runs S0 first (`§13`), so its rows always have one.
+  4. **Metrics `§11` leaves open:** `commits` = committed tasks; `retries` = Σ (attempts − 1); `full_regens` = Σ (full calls − 1), the regenerations after a conflict; `conflicts_per_task` over all tasks; time-to-commit percentiles are nearest-rank over committed tasks (same rule as `loadgen`); `server_time_share` = Σ HTTP time / Σ task time over all tasks; `balance_drift` = Σ |balance difference|, while I1 also requires `lifetime_value` to match.
+  5. **I4** counts from version 1 for every created field (the server creates fields at version 1, written by `system`).
+  6. **Files:** `run_id` = `<STRATEGY>-a<agents>-r<records>-t<tasks>-s<seed>-<UTC start, ms>`. `runs.csv` has a fixed column list; a row whose columns differ from an existing file's header is refused, not mixed in. `metadata.json` describes the latest run; the T3.1 matrix writes its own.
+- Evidence: `evidence/T2.5.md`.
