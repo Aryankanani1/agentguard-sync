@@ -42,6 +42,10 @@ server-admin:
 test-integration:
 	bash scripts/test_integration.sh
 
+# Every strategy once (S0 twice), invariants and /stats cross-check; output in results/smoke/ (T2.6).
+smoke:
+	bash scripts/smoke.sh
+
 # Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
 crash-test:
 	bash scripts/crash_test.sh
@@ -68,7 +72,6 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-smoke:            ; @echo "TODO T2.6"
 bench-quick:      ; @echo "TODO T3.1"
 bench:            ; @echo "TODO T3.2"
 plots:            ; @echo "TODO T3.3"

@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.agentguard.client.ApiException;
 import dev.agentguard.client.Json;
+import dev.agentguard.client.dto.CommitRequest;
 import dev.agentguard.client.dto.ConflictEntry;
 import dev.agentguard.client.dto.Mode;
 import dev.agentguard.client.dto.Op;
@@ -37,9 +38,13 @@ class StrategyTest {
 
     private final ConcurrentLinkedQueue<Event> events = new ConcurrentLinkedQueue<>();
 
-    private TaskContext context(FakeApi api, double timeScale) {
-        return new TaskContext(api, new SimulatedLlm(TokenModel.DEFAULT, timeScale), 1, timeScale,
+    private TaskContext context(FakeApi api, double timeScale, int agents) {
+        return new TaskContext(api, new SimulatedLlm(TokenModel.DEFAULT, timeScale), 1, agents, timeScale,
                 RetryPolicy.DEFAULT, events::add, System.nanoTime());
+    }
+
+    private TaskContext context(FakeApi api, double timeScale) {
+        return context(api, timeScale, 1);
     }
 
     private TaskContext context(FakeApi api) {
@@ -216,24 +221,42 @@ class StrategyTest {
     /** 8 agents x 3 tasks on virtual threads, LLM latency scaled to ~2-13 ms. */
     private int maxConcurrentTasks(Strategy strategy) throws Exception {
         var api = new FakeApi(V1);
-        var ctx = context(api, 0.001);
+        runAgents(strategy, api, 8, 3, false);
+        assertEquals(24, api.commits.get());
+        return api.maxActive.get();
+    }
+
+    /** Runs {@code agents} agents on virtual threads; {@code reverseStart} starts the last agent first. */
+    private void runAgents(Strategy strategy, FakeApi api, int agents, int tasks, boolean reverseStart) throws Exception {
+        var ctx = context(api, 0.001, agents);
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
             var futures = new ArrayList<java.util.concurrent.Future<?>>();
-            for (int agent = 0; agent < 8; agent++) {
-                int a = agent;
+            for (int i = 0; i < agents; i++) {
+                int a = reverseStart ? agents - 1 - i : i;
                 futures.add(executor.submit(() -> {
-                    for (TaskSpec t : TaskGenerator.forAgent(1, a, 3, 1)) {
+                    for (TaskSpec t : TaskGenerator.forAgent(1, a, tasks, 1)) {
                         strategy.run(t, ctx);
                     }
                     return null;
                 }));
+                if (reverseStart) {
+                    Thread.sleep(5); // the later agents really do arrive first
+                }
             }
             for (var f : futures) {
                 f.get();
             }
         }
-        assertEquals(24, api.commits.get());
-        return api.maxActive.get();
+    }
+
+    @Test
+    void serialAdmitsTasksInRoundOrderWhateverOrderTheAgentsArrive() throws Exception {
+        var api = new FakeApi(V1);
+        runAgents(new Serial(), api, 4, 3, true);
+        var order = api.requests.stream().map(CommitRequest::taskId).toList();
+        assertEquals(List.of("email-0/0", "billing-1/0", "tier-2/0", "enrichment-3/0",
+                "email-0/1", "billing-1/1", "tier-2/1", "enrichment-3/1",
+                "email-0/2", "billing-1/2", "tier-2/2", "enrichment-3/2"), order);
     }
 
     @Test

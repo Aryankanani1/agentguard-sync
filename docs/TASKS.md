@@ -25,7 +25,7 @@ Rules (from `CLAUDE.md`):
 - [x] T2.3 Roles, task generator, prompts, ops builders, seed data (done 2026-11-27 — `evidence/T2.3.md`)
 - [x] T2.4 Strategies S0–S5 + retry policy (done 2026-11-27 — `evidence/T2.4.md`)
 - [x] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI (done 2026-11-27 — `evidence/T2.5.md`)
-- [ ] T2.6 Smoke run of all strategies
+- [x] T2.6 Smoke run of all strategies (done 2026-11-27 — `evidence/T2.6.md`)
 - [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
 - [ ] T3.1 Matrix runner + presets + metadata
@@ -208,10 +208,10 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.5
 - **Build:** `make smoke`: server with admin; for each S0–S5: reset, run 4 agents × 4 tasks × 1 record, seed 1, time scale 0.01.
 - **Done when:**
-  - [ ] S0, S2–S5 pass I1–I4.
-  - [ ] S1 fails I1 or I3 (if it passes, rerun with 8 agents and record both).
-  - [ ] Two S0 runs with seed 1 have identical `tokens_total`.
-  - [ ] Server `/stats` commit/conflict counts equal the client counts for each run.
+  - [x] S0, S2–S5 pass I1–I4.
+  - [x] S1 fails I1 or I3 (if it passes, rerun with 8 agents and record both).
+  - [x] Two S0 runs with seed 1 have identical `tokens_total`.
+  - [x] Server `/stats` commit/conflict counts equal the client counts for each run.
 - **Evidence:** smoke output table (strategy, tokens, conflicts, I1–I4, stats match).
 
 ### T2.7 — (COULD) Real LLM + calibration

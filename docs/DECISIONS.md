@@ -278,3 +278,10 @@ Template:
   5. **I4** counts from version 1 for every created field (the server creates fields at version 1, written by `system`).
   6. **Files:** `run_id` = `<STRATEGY>-a<agents>-r<records>-t<tasks>-s<seed>-<UTC start, ms>`. `runs.csv` has a fixed column list; a row whose columns differ from an existing file's header is refused, not mixed in. `metadata.json` describes the latest run; the T3.1 matrix writes its own.
 - Evidence: `evidence/T2.5.md`.
+
+## ADR-031 — S0 admits tasks in round order (found by the T2.6 smoke run)
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018: NFR-REP-01 is a MUST)
+- Context: the first `make smoke` gave two S0 runs with seed 1 **4,741 and 4,742** tokens, so the NFR-REP-01 check failed. Every LLM draw is seeded, but a prompt embeds the values read, and those depend on which tasks ran before. A fair (FIFO) semaphore admits agents in the order their threads arrive, which differs from run to run, so a balance string, and with it an input-token count, could change.
+- Decision: S0's gate is a ticket gate (`ReentrantLock` + `Condition`, no `synchronized`). Task `t` of agent `a` runs when `turn == t × agents + a`, then `turn++`. That is one task at a time, in round order, whatever order the agents arrive in. `TaskContext` gained `agents`. `DESIGN.md §10` and FR-C01 are updated ("global gate … in round order" instead of "fair semaphore").
+- Consequences: S0 is fully deterministic: same order, same values read, same tokens. Its time-to-commit includes the wait for its turn, as before. It's the baseline, so its serial order is part of the definition, not a handicap. The LLM-level test of T2.2 (`s0TotalTokensAreIdenticalAcrossTwoRuns`) could not catch this, because it uses fixed prompts. The new `serialAdmitsTasksInRoundOrderWhateverOrderTheAgentsArrive` fails on the old semaphore and passes now.
+- Evidence: `evidence/T2.6.md`.

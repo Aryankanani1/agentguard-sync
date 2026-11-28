@@ -418,7 +418,8 @@ Dependencies: Jackson databind, JUnit Jupiter (JUnit 6 is the current line; ADR-
 All strategies record every LLM call's tokens and every attempt in the event log.
 
 ```
-SERIAL (S0):   globalSemaphore.acquire()  →  GET → full LLM → commit(field) → release
+SERIAL (S0):   gate.await(turn == task × agents + agent)  →  GET → full LLM → commit(field) → turn++
+                (one task at a time, in round order, so every run is identical — ADR-031)
 LWW (S1):      GET → full LLM → commit(unchecked, read_set for accounting)            (never retries)
 LEASE (S2):    loop acquire lease (423 → sleep 50ms*ts) → GET → full LLM → commit(lease) → DELETE lease
                (release in finally; lease wait time recorded)

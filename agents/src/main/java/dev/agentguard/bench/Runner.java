@@ -56,7 +56,7 @@ public final class Runner {
         var results = new ConcurrentLinkedQueue<TaskResult>();
         try (var events = EventLog.open(eventsFile)) {
             var ctx = new TaskContext(client, cfg.llm().client(cfg.model(), cfg.timeScale()), cfg.seed(),
-                    cfg.timeScale(), RetryPolicy.DEFAULT, events, System.nanoTime());
+                    cfg.agents(), cfg.timeScale(), RetryPolicy.DEFAULT, events, System.nanoTime());
             var futures = new ArrayList<Future<?>>();
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
                 for (int agent = 0; agent < cfg.agents(); agent++) {

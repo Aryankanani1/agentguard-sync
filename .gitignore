@@ -5,6 +5,7 @@ agents/target/
 # Runtime data and large generated logs
 data/
 results/events/
+results/smoke/
 
 # Secrets (NFR-SEC-04)
 .env

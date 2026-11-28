@@ -62,7 +62,7 @@ class StrategyContractTest {
 
     private List<TaskResult> run(Strategy strategy, int agents, int tasksPerAgent) throws Exception {
         double timeScale = 0.002; // LLM calls of 2-13 s take 4-27 ms
-        var ctx = new TaskContext(client, new SimulatedLlm(TokenModel.DEFAULT, timeScale), 1, timeScale,
+        var ctx = new TaskContext(client, new SimulatedLlm(TokenModel.DEFAULT, timeScale), 1, agents, timeScale,
                 RetryPolicy.DEFAULT, EventSink.NONE, System.nanoTime());
         var results = new ConcurrentLinkedQueue<TaskResult>();
         try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {

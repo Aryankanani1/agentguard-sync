@@ -107,7 +107,7 @@ Every strategy runs the same per-task loop: read → generate → commit, and di
 
 | ID | Pri | Strategy | Behaviour |
 |---|---|---|---|
-| FR-C01 | MUST | **S0 `SERIAL`** | A global fair semaphore lets one agent task run at a time across all agents. Commits use `field` mode (never conflict). Baseline for token cost and speed. |
+| FR-C01 | MUST | **S0 `SERIAL`** | A global gate lets one agent task run at a time across all agents, in round order (task 0 of every agent, then task 1, …; ADR-031). Commits use `field` mode (never conflict). Baseline for token cost and speed. |
 | FR-C02 | MUST | **S1 `LWW`** | `unchecked` mode, sends its read set for stale accounting only. Never retries. Expected to break invariants (negative control). |
 | FR-C03 | MUST | **S2 `LEASE`** | Acquire lease → read → generate → commit (`lease` mode) → release. Poll on 423 every 50 ms (scaled). Lease TTL 120 s (scaled). |
 | FR-C04 | MUST | **S3 `OCC_RECORD`** | `record` mode. On 409: re-read, **full regenerate**, resubmit. (Equivalent to Kubernetes `resourceVersion`.) |
