@@ -285,3 +285,17 @@ Template:
 - Decision: S0's gate is a ticket gate (`ReentrantLock` + `Condition`, no `synchronized`). Task `t` of agent `a` runs when `turn == t × agents + a`, then `turn++`. That is one task at a time, in round order, whatever order the agents arrive in. `TaskContext` gained `agents`. `DESIGN.md §10` and FR-C01 are updated ("global gate … in round order" instead of "fair semaphore").
 - Consequences: S0 is fully deterministic: same order, same values read, same tokens. Its time-to-commit includes the wait for its turn, as before. It's the baseline, so its serial order is part of the definition, not a handicap. The LLM-level test of T2.2 (`s0TotalTokensAreIdenticalAcrossTwoRuns`) could not catch this, because it uses fixed prompts. The new `serialAdmitsTasksInRoundOrderWhateverOrderTheAgentsArrive` fails on the old semaphore and passes now.
 - Evidence: `evidence/T2.6.md`.
+
+## ADR-032 — Keep the token model; report H3 as the data shows (owner decision)
+- Date / Status: 2026-11-27 / Accepted (owner)
+- Context: with the `§9.3–9.4` model a rebase costs more tokens than a full call. Rebase input = previous document + diff + 100 instruction tokens, plus 30% output. A full call's input is only the prompt (≈ 40–45 tokens: the read-set fields), plus the output. In the T2.5/T2.6 runs S5 used more tokens than S4, while finishing faster (`evidence/T2.5.md` Notes, `evidence/T2.6.md`).
+- Options shown to the owner: (1) keep the model and report; (2) add a priced cost column (input + w × output); (3) give full calls a larger fixed context, rejected because a real rebase would carry the system prompt too and the change would bias the result toward S5.
+- Decision: **option 1.** The model is unchanged for T3. H3 is reported as supported, refuted or inconclusive from the data, with the reason: a rebase re-sends the previous document, while the simulated full prompt holds only the read-set fields. S5's effect on latency and makespan is reported next to it. The README limitations list this, along with the 0.3 ratio assumption.
+
+## ADR-033 — Matrix runner details settled while building T3.1
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **Presets** as `DESIGN.md §13`: quick = agents {2, 8} × records {1} × seed {1}; full = agents {2, 4, 8, 16} × records {1, 4} × seeds {1, 2, 3}. Both use 8 tasks per agent, time scale 0.05, the default token model and the simulated LLM. Order: seed → agents → records → S0…S5; each run resets and reseeds (`Runner`), and S1–S5 take their ratios from the S0 row just written.
+  2. **Output directories:** quick → `results/quick/`, replaced on every run and git-ignored. Full → `results/`, and `bench/run_matrix.sh full` refuses to start while `results/runs.csv` exists, so two matrices are never mixed. A fresh clone that holds the committed full results can still run `make bench-quick` (NFR-REP-03).
+  3. **One JVM per matrix** (`Main matrix --preset`). A failed run aborts the matrix (exit 1). `metadata.json` is written once at the end and describes the matrix: preset, model, run ids, git SHA and dirty flag, tools, machine. `bench/run_matrix.sh` prints the wall time.
+- Evidence: `evidence/T3.1.md`.

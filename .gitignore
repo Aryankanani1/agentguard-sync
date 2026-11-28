@@ -6,6 +6,7 @@ agents/target/
 data/
 results/events/
 results/smoke/
+results/quick/
 
 # Secrets (NFR-SEC-04)
 .env

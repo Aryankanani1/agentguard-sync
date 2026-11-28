@@ -7,16 +7,27 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-/** {@code metadata.json} of the latest run (FR-B05, NFR-REP-05): git SHA and dirty flag, tools, machine, config. */
+/**
+ * {@code metadata.json} (FR-B05, NFR-REP-05): git SHA and dirty flag, tools, machine, and what ran
+ * (one run's config, or the whole matrix).
+ */
 final class Metadata {
 
     private Metadata() {}
 
     static void write(Path file, String runId, RunConfig cfg) throws IOException {
+        var about = new LinkedHashMap<String, Object>();
+        about.put("run_id", runId);
+        about.put("config", cfg.describe());
+        write(file, about);
+    }
+
+    /** The environment, then {@code about}. */
+    static void write(Path file, Map<String, Object> about) throws IOException {
         var m = new LinkedHashMap<String, Object>();
-        m.put("run_id", runId);
         m.put("written_at", Instant.now().toString());
         m.put("git_sha", command("git", "rev-parse", "HEAD"));
         String status = command("git", "status", "--porcelain");
@@ -26,7 +37,7 @@ final class Metadata {
         m.put("cores", Runtime.getRuntime().availableProcessors());
         m.put("java", Runtime.version().toString());
         m.put("rustc", command("rustc", "--version"));
-        m.put("config", cfg.describe());
+        m.putAll(about);
         Files.createDirectories(file.toAbsolutePath().getParent());
         Files.writeString(file, Json.MAPPER.writerWithDefaultPrettyPrinter().writeValueAsString(m) + "\n",
                 StandardCharsets.UTF_8);

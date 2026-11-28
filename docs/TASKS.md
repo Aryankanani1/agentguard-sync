@@ -28,7 +28,7 @@ Rules (from `CLAUDE.md`):
 - [x] T2.6 Smoke run of all strategies (done 2026-11-27 — `evidence/T2.6.md`)
 - [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
-- [ ] T3.1 Matrix runner + presets + metadata
+- [x] T3.1 Matrix runner + presets + metadata (done 2026-11-27 — `evidence/T3.1.md`)
 - [ ] T3.2 Run full matrix
 - [ ] T3.3 Charts + summary table
 - [ ] T3.4 Hypotheses H1–H5 + CoAgent comparison
@@ -232,7 +232,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.6
 - **Build:** `Main matrix --preset quick|full`: per (seed, agents, records) run S0 first, then S1–S5, admin reset before each run; fill `token_cost_ratio` and `speedup` from the S0 row. `bench/run_matrix.sh <preset>`: build, start server (`--enable-admin`), wait for health, run matrix, stop server. Write `results/metadata.json`.
 - **Done when:**
-  - [ ] `make bench-quick` finishes in ≤ 5 min and writes `runs.csv` (12 rows), events, metadata.
+  - [x] `make bench-quick` finishes in ≤ 5 min and writes `runs.csv` (12 rows), events, metadata.
 - **Evidence:** wall time; `runs.csv` (12 rows); `metadata.json`.
 
 ### T3.2 — Run full matrix

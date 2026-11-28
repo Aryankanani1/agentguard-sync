@@ -35,6 +35,14 @@ class MainTest {
     }
 
     @Test
+    void matrixHelpAndBadPreset() {
+        assertEquals(0, main("matrix", "--help"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("--preset"), out.toString());
+        assertEquals(2, main("matrix", "--preset", "medium"));
+        assertEquals(2, main("matrix"));
+    }
+
+    @Test
     void anUnreachableServerFailsTheRunWithExit1() {
         assertEquals(1, main("run", "--strategy", "LWW", "--url", "http://127.0.0.1:9", "--out", "target/main-test"));
         assertTrue(err.toString(StandardCharsets.UTF_8).startsWith("run failed:"), err.toString());

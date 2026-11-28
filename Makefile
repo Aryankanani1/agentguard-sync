@@ -46,6 +46,13 @@ test-integration:
 smoke:
 	bash scripts/smoke.sh
 
+# Benchmark presets (DESIGN.md §13, T3.1): quick -> results/quick/ (12 runs), full -> results/ (144 runs).
+bench-quick:
+	bash bench/run_matrix.sh quick
+
+bench:
+	bash bench/run_matrix.sh full
+
 # Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
 crash-test:
 	bash scripts/crash_test.sh
@@ -72,8 +79,6 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-bench-quick:      ; @echo "TODO T3.1"
-bench:            ; @echo "TODO T3.2"
 plots:            ; @echo "TODO T3.3"
 pg-up:            ; @echo "TODO T4.1"
 pg-down:          ; @echo "TODO T4.1"
