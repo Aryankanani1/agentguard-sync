@@ -2,18 +2,18 @@
 //! maps errors to status codes and the `§3.7` JSON bodies. No validation rules
 //! live here — they are in `apply.rs`.
 
-use crate::apply::{Rejection, validate_create};
+use crate::apply::validate_create;
 use crate::etag;
 use crate::model::{
-    CommitRequest, CommitResponse, ConflictResponse, CreateRecordRequest, CreateRecordResponse,
-    ErrorBody, ErrorCode, Field, FieldView, LeaseRequest, LeaseResponse, LockedBody, RecordView,
-    StatsResponse, Value,
+    CommitRequest, CommitResponse, CreateRecordRequest, CreateRecordResponse, Field, FieldView,
+    LeaseRequest, LeaseResponse, RecordView, StatsResponse, Value,
 };
-use crate::store::{Store, StoreError};
+use crate::ratelimit::{Decision, RateLimiter};
+use crate::store::Store;
 use crate::wal::writer::AckReceiver;
 use axum::body::Body;
-use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{DefaultBodyLimit, Path, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -26,6 +26,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tower_http::trace::TraceLayer;
 use tracing::Span;
 use tracing::field::Empty;
+
+mod error;
+pub use error::{ApiError, AppJson};
 
 /// NFR-SEC-03: bodies above this are refused while buffering, before parsing.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -40,6 +43,8 @@ pub struct AppState {
     pub store: Arc<dyn Store>,
     /// `POST /admin/reset` answers only when this is on (`--enable-admin`, NFR-SEC-02).
     pub admin_enabled: bool,
+    /// Per-agent commit rate limit (T4.3); `None` = off, the default.
+    pub limiter: Option<Arc<RateLimiter>>,
 }
 
 impl AppState {
@@ -47,7 +52,13 @@ impl AppState {
         Self {
             store,
             admin_enabled: false,
+            limiter: None,
         }
+    }
+
+    pub fn with_rate_limit(mut self, limiter: Option<Arc<RateLimiter>>) -> Self {
+        self.limiter = limiter;
+        self
     }
 
     pub fn with_admin(mut self, enabled: bool) -> Self {
@@ -196,6 +207,12 @@ async fn commit(
     let span = Span::current();
     span.record("record_id", id.as_str());
     span.record("mode", req.mode.as_str());
+    // After parsing (the key is the body's agent_id), before anything is applied (§16.3).
+    if let Some(limiter) = &st.limiter
+        && let Decision::Limited { retry_after_ms } = limiter.check(&req.agent_id)
+    {
+        return Err(ApiError::RateLimited { retry_after_ms });
+    }
     let incarnation = st.store.incarnation();
     let done = st
         .store
@@ -266,7 +283,9 @@ async fn release_lease(
 }
 
 async fn stats(State(st): State<AppState>) -> Json<StatsResponse> {
-    Json(st.store.stats())
+    let mut stats = st.store.stats();
+    stats.rate_limited_total = st.limiter.as_ref().map_or(0, |l| l.limited_total());
+    Json(stats)
 }
 
 /// Clears records, leases and counters and starts a new incarnation (FR-S14, ADR-021).
@@ -276,121 +295,12 @@ async fn admin_reset(State(st): State<AppState>) -> Result<StatusCode, ApiError>
         return Err(ApiError::NotFound("no such route".into()));
     }
     st.store.reset();
+    if let Some(limiter) = &st.limiter {
+        limiter.reset();
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn unknown_route() -> ApiError {
     ApiError::NotFound("no such route".into())
-}
-
-/// `Json` whose rejections become `§3.7` errors: 413 when the body is over
-/// the limit, 400 for anything else (bad JSON, wrong content type, missing field).
-pub struct AppJson<T>(pub T);
-
-impl<S, T> FromRequest<S> for AppJson<T>
-where
-    Json<T>: FromRequest<S, Rejection = JsonRejection>,
-    S: Send + Sync,
-{
-    type Rejection = ApiError;
-
-    async fn from_request(req: Request, state: &S) -> Result<Self, Self::Rejection> {
-        match Json::<T>::from_request(req, state).await {
-            Ok(Json(value)) => Ok(Self(value)),
-            Err(r) if r.status() == StatusCode::PAYLOAD_TOO_LARGE => {
-                Err(ApiError::PayloadTooLarge(format!(
-                    "request body is larger than {MAX_BODY_BYTES} bytes"
-                )))
-            }
-            Err(r) => Err(ApiError::BadRequest(r.body_text())),
-        }
-    }
-}
-
-/// Every error the API can return (`DESIGN.md §3.7`).
-#[derive(Debug)]
-pub enum ApiError {
-    BadRequest(String),
-    KindMismatch(String),
-    NotFound(String),
-    AlreadyExists(String),
-    Conflict(ConflictResponse),
-    PayloadTooLarge(String),
-    Locked {
-        held_by: String,
-        retry_after_ms: u64,
-        message: String,
-    },
-    LeaseInvalid(String),
-    StorageUnavailable(String),
-}
-
-impl ApiError {
-    /// `incarnation` goes into the 409 body so clients know which one is current.
-    fn from_store(e: StoreError, incarnation: u64) -> Self {
-        match e {
-            StoreError::NotFound(_) => Self::NotFound(e.to_string()),
-            StoreError::AlreadyExists(_) => Self::AlreadyExists(e.to_string()),
-            StoreError::Rejected(Rejection::Conflict {
-                record_version,
-                conflicts,
-            }) => Self::Conflict(ConflictResponse {
-                committed: false,
-                error: ErrorCode::VersionConflict,
-                record_version,
-                incarnation,
-                conflicts,
-            }),
-            StoreError::Rejected(Rejection::BadRequest(m)) => Self::BadRequest(m),
-            StoreError::Rejected(Rejection::KindMismatch(m)) => Self::KindMismatch(m),
-            StoreError::Rejected(Rejection::PayloadTooLarge(m)) => Self::PayloadTooLarge(m),
-            StoreError::Locked {
-                ref held_by,
-                retry_after,
-            } => Self::Locked {
-                held_by: held_by.clone(),
-                // Round up so a client that waits this long finds the lease expired.
-                retry_after_ms: retry_after.as_nanos().div_ceil(1_000_000).max(1) as u64,
-                message: e.to_string(),
-            },
-            StoreError::LeaseInvalid(m) => Self::LeaseInvalid(m),
-            StoreError::LeaseNotFound(m) => Self::NotFound(m),
-            StoreError::StorageUnavailable(m) => Self::StorageUnavailable(m),
-        }
-    }
-}
-
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let (status, error, message) = match self {
-            Self::Conflict(body) => return (StatusCode::CONFLICT, Json(body)).into_response(),
-            Self::Locked {
-                held_by,
-                retry_after_ms,
-                message,
-            } => {
-                let body = LockedBody {
-                    error: ErrorCode::Locked,
-                    message,
-                    held_by,
-                    retry_after_ms,
-                };
-                return (StatusCode::LOCKED, Json(body)).into_response();
-            }
-            Self::BadRequest(m) => (StatusCode::BAD_REQUEST, ErrorCode::BadRequest, m),
-            Self::KindMismatch(m) => (StatusCode::BAD_REQUEST, ErrorCode::KindMismatch, m),
-            Self::NotFound(m) => (StatusCode::NOT_FOUND, ErrorCode::NotFound, m),
-            Self::AlreadyExists(m) => (StatusCode::CONFLICT, ErrorCode::AlreadyExists, m),
-            Self::PayloadTooLarge(m) => {
-                (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::PayloadTooLarge, m)
-            }
-            Self::LeaseInvalid(m) => (StatusCode::LOCKED, ErrorCode::LeaseInvalid, m),
-            Self::StorageUnavailable(m) => (
-                StatusCode::SERVICE_UNAVAILABLE,
-                ErrorCode::StorageUnavailable,
-                m,
-            ),
-        };
-        (status, Json(ErrorBody { error, message })).into_response()
-    }
 }

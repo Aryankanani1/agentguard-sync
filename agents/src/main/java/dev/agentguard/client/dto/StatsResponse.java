@@ -1,6 +1,6 @@
 package dev.agentguard.client.dto;
 
-/** {@code GET /stats} body (§3.6). */
+/** {@code GET /stats} body (§3.6); {@code rateLimitedTotal} from T4.3, 0 when the limiter is off. */
 public record StatsResponse(
         ModeCounts commitsTotal,
         CheckedModeCounts conflictsTotal,
@@ -8,7 +8,8 @@ public record StatsResponse(
         long staleCommitsTotal,
         LeaseStats leases,
         long records,
-        long walBytes) {
+        long walBytes,
+        long rateLimitedTotal) {
 
     public record ModeCounts(long unchecked, long record, long field, long lease) {}
 

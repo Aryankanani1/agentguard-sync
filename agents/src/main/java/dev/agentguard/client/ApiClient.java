@@ -266,7 +266,11 @@ public final class ApiClient implements RecordApi {
     }
 
     private ApiException error(HttpResponse<String> response) {
-        return new ApiException(response.statusCode(), errorCode(response), response.body());
+        String code = errorCode(response);
+        if (response.statusCode() == 429 && code.equals("rate_limited")) {
+            return new RateLimitedException(retryAfterMs(response), response.body());
+        }
+        return new ApiException(response.statusCode(), code, response.body());
     }
 
     private String errorCode(HttpResponse<String> response) {

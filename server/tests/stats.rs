@@ -130,7 +130,8 @@ async fn stats_match_a_scripted_sequence_exactly() {
             "stale_commits_total": 1,
             "leases": { "granted": 1, "denied": 1, "expired": 0 },
             "records": 1,
-            "wal_bytes": 0
+            "wal_bytes": 0,
+            "rate_limited_total": 0
         })
     );
 }

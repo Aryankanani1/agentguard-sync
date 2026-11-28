@@ -239,6 +239,14 @@ pub struct LeaseResponse {
     pub expires_at_ms: u64,
 }
 
+/// 429 `rate_limited` body: the `§3.7` fields plus when one token is back (§16.3).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RateLimitedBody {
+    pub error: ErrorCode,
+    pub message: String,
+    pub retry_after_ms: u64,
+}
+
 /// 423 `locked` body: the `§3.7` fields plus who holds the lease and for how long.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LockedBody {
@@ -258,6 +266,8 @@ pub struct StatsResponse {
     pub leases: LeaseStats,
     pub records: u64,
     pub wal_bytes: u64,
+    /// Commits refused by the rate limiter (T4.3); 0 when it is off.
+    pub rate_limited_total: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

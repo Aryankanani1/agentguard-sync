@@ -328,3 +328,17 @@ Template:
      - Cache events are logged as `cache_hit` / `cache_miss` with `agent: "client"`, `task: -1`, and the path. The client does not know which agent called it.
      - The run's final `/stats` and record reads now happen while the event log is still open (the first cache-on run failed with "Stream closed" because they ran after it was closed).
 - Evidence: `evidence/T4.2.md`.
+
+## ADR-036 — Rate limiter details settled while building T4.3
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **The `§16.3` rule, plus one guard:** `take()` treats a clock reading *behind* the stored timestamp (a wrapped difference over 2³¹ ms) as 0 ms elapsed and keeps the stored timestamp.
+     - Under `Relaxed` ordering a thread can observe a timestamp stored by another thread whose clock read slightly later.
+     - The plain `wrapping_sub` of the pseudocode would read that as ~49 days and refill the bucket.
+     - A real wrap near `u32::MAX` still works (tested). An agent idle for more than ~24.8 days sees no refill at its next request (it starts with whatever was left).
+  2. **Arithmetic:** the refill uses `saturating_add`, and `elapsed × rps` fits in `u64`. A new agent starts full. `Retry-After` = `max(1, ceil(retry_after_ms / 1000))`.
+  3. **Placement:** in the commit handler, after the JSON body is parsed (the key is `agent_id`) and before `store.commit`, so a refused commit changes nothing. `/stats` `rate_limited_total` is set by the API layer, which owns the limiter (0 when off). `POST /admin/reset` empties the buckets and zeroes the counter.
+  4. **Flags:** `--rate-limit-rps` (≥ 1) and `--rate-limit-burst` (1..=4,000,000), each requiring the other (clap `requires`); off when absent.
+  5. **Java:** a 429 still there after the `Backoff` retries (ADR-029) becomes `RateLimitedException(retryAfterMs)`, a subclass of `ApiException` (no longer `final`). `StatsResponse` gained `rateLimitedTotal`.
+  6. **Module size:** `api.rs` had reached 396 lines, so `ApiError` and `AppJson` moved unchanged to `api/error.rs` (re-exported under the same paths) before the limiter was added.
+- Evidence: `evidence/T4.3.md`.

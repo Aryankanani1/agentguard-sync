@@ -5,6 +5,7 @@ pub mod apply;
 pub mod etag;
 pub mod lease;
 pub mod model;
+pub mod ratelimit;
 pub mod stats;
 pub mod store;
 pub mod wal;

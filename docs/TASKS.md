@@ -37,7 +37,7 @@ Rules (from `CLAUDE.md`):
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
 - [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
 - [x] T4.2 Conditional GET + version-validated client cache (done 2026-11-28 — `evidence/T4.2.md`)
-- [ ] T4.3 Token-bucket rate limiter
+- [x] T4.3 Token-bucket rate limiter (done 2026-11-28 — `evidence/T4.3.md`)
 - [ ] T4.4 Consistent-hash router + health checks + load-balancing lab
 - [ ] T4.5 High-level design document (`docs/HLD.md`)
 
@@ -322,10 +322,10 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T1.6
 - **Build:** `ratelimit.rs` per `DESIGN.md §16.3` (pure `take()` + `AtomicU64` CAS per agent), flags, 429 + `Retry-After`, `rate_limited_total`, Java `RateLimitedException`.
 - **Done when:**
-  - [ ] Pure tests with a fake clock: a burst of B is admitted and request B+1 is limited with the right `retry_after_ms`; after 1/R s one more is admitted; tokens never exceed B; timestamp wrap-around near `u32::MAX` handled.
-  - [ ] HTTP test: 429 body + `Retry-After` header; other agents are unaffected.
-  - [ ] Concurrency test: 16 threads on one agent for 1 s with R = 100, B = 10 → admitted ≤ B + R × elapsed + 1.
-  - [ ] Limiter off by default: `make loadgen` results within noise of the T1.9 evidence (or the difference reported).
+  - [x] Pure tests with a fake clock: a burst of B is admitted and request B+1 is limited with the right `retry_after_ms`; after 1/R s one more is admitted; tokens never exceed B; timestamp wrap-around near `u32::MAX` handled.
+  - [x] HTTP test: 429 body + `Retry-After` header; other agents are unaffected.
+  - [x] Concurrency test: 16 threads on one agent for 1 s with R = 100, B = 10 → admitted ≤ B + R × elapsed + 1.
+  - [x] Limiter off by default: `make loadgen` results within noise of the T1.9 evidence (or the difference reported).
 - **Evidence:** test output; a 429 curl transcript; admitted counts.
 
 ### T4.4 — Consistent-hash router, health checks, load-balancing lab

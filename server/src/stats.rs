@@ -68,6 +68,7 @@ impl Stats {
             },
             records,
             wal_bytes: load(&self.wal_bytes),
+            rate_limited_total: 0, // filled in by the API layer, which owns the limiter
         }
     }
 

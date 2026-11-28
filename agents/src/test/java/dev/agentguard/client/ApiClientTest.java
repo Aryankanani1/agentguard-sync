@@ -99,6 +99,15 @@ class ApiClientTest {
     }
 
     @Test
+    void aRateLimited429LeftAfterBackoffIsARateLimitedExceptionWithItsRetryAfter() {
+        stub.reply(429, "{ \"error\": \"rate_limited\", \"message\": \"slow down\", \"retry_after_ms\": 40 }");
+        var e = assertThrows(RateLimitedException.class, () -> client.commit("cust-1", commit()));
+        assertEquals(429, e.status());
+        assertEquals("rate_limited", e.code());
+        assertEquals(40, e.retryAfterMs());
+    }
+
+    @Test
     void lockedCodeOnACommitIsAnException() {
         stub.reply(423, "{ \"error\": \"lease_invalid\", \"message\": \"no lease\" }");
         var e = assertThrows(ApiException.class, () -> client.commit("cust-1", commit()));

@@ -1,6 +1,7 @@
 //! `agentguard-server` command line and startup (DESIGN.md §8).
 
 use agentguard::api::{AppState, build_router};
+use agentguard::ratelimit::RateLimiter;
 use agentguard::stats::Stats;
 use agentguard::store::Store;
 use agentguard::store::arcswap::ArcSwapStore;
@@ -47,6 +48,14 @@ struct Cli {
     /// Write logs as JSON.
     #[arg(long)]
     log_json: bool,
+
+    /// Commit rate limit per agent_id, tokens per second (with --rate-limit-burst; off by default).
+    #[arg(long, requires = "rate_limit_burst", value_parser = clap::value_parser!(u32).range(1..))]
+    rate_limit_rps: Option<u32>,
+
+    /// Token bucket size per agent_id, 1..=4,000,000 (with --rate-limit-rps).
+    #[arg(long, requires = "rate_limit_rps", value_parser = clap::value_parser!(u32).range(1..=4_000_000))]
+    rate_limit_burst: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -64,7 +73,7 @@ enum Durability {
 
 fn describe(cli: &Cli) -> String {
     format!(
-        "addr={} store={:?} durability={:?} wal_path={} flush_interval_ms={} enable_admin={} log_json={}",
+        "addr={} store={:?} durability={:?} wal_path={} flush_interval_ms={} enable_admin={} log_json={} rate_limit={}",
         cli.addr,
         cli.store,
         cli.durability,
@@ -72,6 +81,10 @@ fn describe(cli: &Cli) -> String {
         cli.flush_interval_ms,
         cli.enable_admin,
         cli.log_json,
+        match (cli.rate_limit_rps, cli.rate_limit_burst) {
+            (Some(rps), Some(burst)) => format!("{rps}/s,burst={burst}"),
+            _ => "off".to_string(),
+        },
     )
 }
 
@@ -86,7 +99,19 @@ async fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let state = AppState::new(store).with_admin(cli.enable_admin);
+    let limiter = match (cli.rate_limit_rps, cli.rate_limit_burst) {
+        (Some(rps), Some(burst)) => match RateLimiter::new(rps, burst) {
+            Ok(limiter) => Some(Arc::new(limiter)),
+            Err(e) => {
+                tracing::error!("{e}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => None, // clap's `requires` makes "only one given" an argument error
+    };
+    let state = AppState::new(store)
+        .with_admin(cli.enable_admin)
+        .with_rate_limit(limiter);
     let listener = match tokio::net::TcpListener::bind(cli.addr).await {
         Ok(listener) => listener,
         Err(e) => {
@@ -218,6 +243,32 @@ mod tests {
         assert_eq!(cli.flush_interval_ms, 10);
         assert!(!cli.enable_admin);
         assert!(!cli.log_json);
+    }
+
+    #[test]
+    fn rate_limit_needs_both_flags_in_range() {
+        assert!(Cli::try_parse_from(["s", "--rate-limit-rps", "10"]).is_err());
+        assert!(Cli::try_parse_from(["s", "--rate-limit-burst", "10"]).is_err());
+        assert!(
+            Cli::try_parse_from(["s", "--rate-limit-rps", "0", "--rate-limit-burst", "1"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "s",
+                "--rate-limit-rps",
+                "1",
+                "--rate-limit-burst",
+                "4000001"
+            ])
+            .is_err()
+        );
+        let cli = Cli::try_parse_from(["s", "--rate-limit-rps", "100", "--rate-limit-burst", "10"])
+            .unwrap();
+        assert_eq!(
+            (cli.rate_limit_rps, cli.rate_limit_burst),
+            (Some(100), Some(10))
+        );
+        assert_eq!(Cli::try_parse_from(["s"]).unwrap().rate_limit_rps, None);
     }
 
     #[test]

@@ -189,7 +189,7 @@ class DtoJsonTest {
               "conflicts_total": { "record": 0, "field": 37 },
               "cas_retries_total": 95, "stale_commits_total": 0,
               "leases": { "granted": 0, "denied": 0, "expired": 0 },
-              "records": 4, "wal_bytes": 183204 }
+              "records": 4, "wal_bytes": 183204, "rate_limited_total": 2 }
             """;
 
     @Test
@@ -200,11 +200,12 @@ class DtoJsonTest {
         assertEquals(95, stats.casRetriesTotal());
         assertEquals(4, stats.records());
         assertEquals(183204, stats.walBytes());
+        assertEquals(2, stats.rateLimitedTotal());
     }
 
     @Test
     void defaultMapperIgnoresFieldsANewerServerAdds() {
-        String newer = STATS.replace("\"records\": 4", "\"records\": 4, \"rate_limited_total\": 2");
+        String newer = STATS.replace("\"records\": 4", "\"records\": 4, \"some_future_total\": 2");
         assertEquals(4, Json.MAPPER.readValue(newer, StatsResponse.class).records());
         assertThrows(JacksonException.class, () -> Json.STRICT.readValue(newer, StatsResponse.class));
     }

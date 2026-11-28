@@ -5,7 +5,7 @@ package dev.agentguard.client;
  * expected outcomes. {@code code} is the §3.7 {@code error} field, {@code "unknown"} if the body
  * had none, or {@code "invalid_response"} if a success body could not be parsed.
  */
-public final class ApiException extends RuntimeException {
+public class ApiException extends RuntimeException {
 
     private final int status;
     private final String code;
