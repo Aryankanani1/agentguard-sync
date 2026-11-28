@@ -36,6 +36,11 @@ server:
 crash-test:
 	bash scripts/crash_test.sh
 
+# Store microbenchmark: arcswap vs mutex (T1.8); summary table from criterion's JSON.
+microbench:
+	$(CARGO) bench $(RUST) --bench store -- --noplot
+	python3 bench/criterion_summary.py server/target/criterion
+
 # Concurrency stress tests: 5 rounds, release build, one test at a time (NFR-COR-03).
 stress:
 	@set -o pipefail; for i in 1 2 3 4 5; do \
@@ -51,7 +56,6 @@ clean:
 # Not built yet: each prints the task that builds it.
 test-integration: ; @echo "TODO T2.1"
 server-admin:     ; @echo "TODO T1.6"
-microbench:       ; @echo "TODO T1.8"
 loadgen:          ; @echo "TODO T1.9"
 smoke:            ; @echo "TODO T2.6"
 bench-quick:      ; @echo "TODO T3.1"

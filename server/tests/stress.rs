@@ -5,6 +5,7 @@
 use agentguard::apply::Rejection;
 use agentguard::model::{CommitRequest, Field, Mode, Op, Snapshot, Value};
 use agentguard::store::arcswap::ArcSwapStore;
+use agentguard::store::mutex::MutexStore;
 use agentguard::store::{Store, StoreError};
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -167,7 +168,7 @@ fn unchecked_mode_loses_updates(name: &str, store: Arc<dyn Store>) {
 }
 
 /// Appends never conflict; lost CAS races are retried inside the store (FR-S09).
-fn appends_never_conflict(name: &str, store: Arc<dyn Store>) {
+fn appends_never_conflict(name: &str, store: Arc<dyn Store>, uses_cas: bool) {
     seed(&*store);
     let s = Arc::clone(&store);
     let start = Instant::now();
@@ -198,10 +199,14 @@ fn appends_never_conflict(name: &str, store: Arc<dyn Store>) {
         !cfg!(debug_assertions)
     );
     assert_eq!(items, expected);
-    assert!(
-        store.stats().cas_retries_total > 0,
-        "32 threads on one record should lose some CAS races"
-    );
+    if uses_cas {
+        // The CAS store must show that races happened and were retried inside
+        // (FR-S09); the mutex store prevents them with its lock instead.
+        assert!(
+            store.stats().cas_retries_total > 0,
+            "32 threads on one record should lose some CAS races"
+        );
+    }
     if !cfg!(debug_assertions) {
         assert!(
             elapsed < APPEND_TIME_LIMIT,
@@ -312,10 +317,35 @@ fn arcswap_unchecked_mode_loses_updates() {
 
 #[test]
 fn arcswap_appends_never_conflict() {
-    appends_never_conflict("arcswap", Arc::new(ArcSwapStore::default()));
+    appends_never_conflict("arcswap", Arc::new(ArcSwapStore::default()), true);
 }
 
 #[test]
 fn arcswap_stale_read_set_is_rejected() {
     stale_read_set_is_rejected("arcswap", Arc::new(ArcSwapStore::default()));
+}
+
+#[test]
+fn mutex_lease_rmw_loses_no_updates() {
+    lease_rmw_loses_no_updates("mutex", Arc::new(MutexStore::default()));
+}
+
+#[test]
+fn mutex_field_mode_rmw_loses_no_updates() {
+    field_mode_rmw_loses_no_updates("mutex", Arc::new(MutexStore::default()));
+}
+
+#[test]
+fn mutex_unchecked_mode_loses_updates() {
+    unchecked_mode_loses_updates("mutex", Arc::new(MutexStore::default()));
+}
+
+#[test]
+fn mutex_appends_never_conflict() {
+    appends_never_conflict("mutex", Arc::new(MutexStore::default()), false);
+}
+
+#[test]
+fn mutex_stale_read_set_is_rejected() {
+    stale_read_set_is_rejected("mutex", Arc::new(MutexStore::default()));
 }

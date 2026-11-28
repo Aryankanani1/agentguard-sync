@@ -8,8 +8,9 @@ use agentguard::model::{CommitRequest, Field, Mode, Op, Value};
 use agentguard::stats::Stats;
 use agentguard::store::Store;
 use agentguard::store::arcswap::ArcSwapStore;
+use agentguard::store::mutex::MutexStore;
 use agentguard::wal::replay::{replay_file, replay_lines};
-use agentguard::wal::writer::{LogFile, LogMode, WalWriter};
+use agentguard::wal::writer::{LogFile, LogMode, WalHandle, WalWriter};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value as Json, json};
@@ -77,8 +78,19 @@ fn req(agent: &str, mode: Mode, ops: Vec<Op>) -> CommitRequest {
     }
 }
 
+type MakeStore = fn(WalHandle, Arc<Stats>) -> Box<dyn Store>;
+
 #[test]
 fn replay_rebuilds_the_same_snapshots_the_store_has() {
+    replay_matches("arcswap", |wal, stats| {
+        Box::new(ArcSwapStore::with_wal(1, vec![], wal, stats))
+    });
+    replay_matches("mutex", |wal, stats| {
+        Box::new(MutexStore::with_wal(1, vec![], wal, stats))
+    });
+}
+
+fn replay_matches(name: &str, make: MakeStore) {
     let file = MemFile::default();
     let stats = Arc::new(Stats::default());
     let writer = WalWriter::spawn(
@@ -88,7 +100,7 @@ fn replay_rebuilds_the_same_snapshots_the_store_has() {
         vec![],
     )
     .unwrap();
-    let store = ArcSwapStore::with_wal(1, vec![], writer.handle(), Arc::clone(&stats));
+    let store = make(writer.handle(), Arc::clone(&stats));
     let wait = |d: Option<agentguard::wal::writer::AckReceiver>| {
         d.unwrap().blocking_recv().unwrap().unwrap()
     };
@@ -146,10 +158,10 @@ fn replay_rebuilds_the_same_snapshots_the_store_has() {
     assert!(replayed.warnings.is_empty(), "{:?}", replayed.warnings);
     assert_eq!(replayed.records.len(), 2);
     for (id, snapshot) in &replayed.records {
-        assert_eq!(*snapshot, *store.get(id).unwrap(), "record {id}");
+        assert_eq!(*snapshot, *store.get(id).unwrap(), "{name} record {id}");
     }
     println!(
-        "EVIDENCE replay_identical: records=2 lines={} c1_version={}",
+        "EVIDENCE replay_identical {name}: records=2 lines={} c1_version={}",
         replayed.lines, replayed.records[0].1.record_version
     );
 }

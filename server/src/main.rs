@@ -4,6 +4,7 @@ use agentguard::api::{AppState, build_router};
 use agentguard::stats::Stats;
 use agentguard::store::Store;
 use agentguard::store::arcswap::ArcSwapStore;
+use agentguard::store::mutex::MutexStore;
 use agentguard::wal::writer::{LogMode, WalWriter, open as wal_open};
 use clap::{Parser, ValueEnum};
 use std::io::IsTerminal;
@@ -78,10 +79,6 @@ fn describe(cli: &Cli) -> String {
 async fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(cli.log_json);
-    if cli.store == StoreKind::Mutex {
-        tracing::error!("--store mutex arrives in T1.8");
-        return ExitCode::FAILURE;
-    }
     let (store, writer, incarnation) = match open_store(&cli) {
         Ok(opened) => opened,
         Err(e) => {
@@ -126,7 +123,11 @@ fn open_store(cli: &Cli) -> std::io::Result<(Arc<dyn Store>, Option<WalWriter>, 
     let mode = match cli.durability {
         Durability::None => {
             let incarnation = rand::random::<u64>() >> 1;
-            return Ok((Arc::new(ArcSwapStore::new(incarnation)), None, incarnation));
+            let store: Arc<dyn Store> = match cli.store {
+                StoreKind::Arcswap => Arc::new(ArcSwapStore::new(incarnation)),
+                StoreKind::Mutex => Arc::new(MutexStore::new(incarnation)),
+            };
+            return Ok((store, None, incarnation));
         }
         Durability::Async => LogMode::Async {
             flush_interval: Duration::from_millis(cli.flush_interval_ms),
@@ -144,13 +145,16 @@ fn open_store(cli: &Cli) -> std::io::Result<(Arc<dyn Store>, Option<WalWriter>, 
         "replayed {}",
         cli.wal_path.display()
     );
-    let store = ArcSwapStore::with_wal(
+    let (incarnation, records, wal) = (
         opened.incarnation,
         opened.replayed.records,
         opened.writer.handle(),
-        stats,
     );
-    Ok((Arc::new(store), Some(opened.writer), opened.incarnation))
+    let store: Arc<dyn Store> = match cli.store {
+        StoreKind::Arcswap => Arc::new(ArcSwapStore::with_wal(incarnation, records, wal, stats)),
+        StoreKind::Mutex => Arc::new(MutexStore::with_wal(incarnation, records, wal, stats)),
+    };
+    Ok((store, Some(opened.writer), incarnation))
 }
 
 /// SIGINT (Ctrl-C) or SIGTERM: stop accepting connections and finish in-flight requests.

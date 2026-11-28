@@ -2,6 +2,11 @@
 //! write happen inside the store as one compare-and-swap, never in two places.
 
 pub mod arcswap;
+mod core;
+pub mod mutex;
+
+#[cfg(test)]
+mod contract_tests;
 
 use crate::apply::Rejection;
 use crate::lease::{LeaseCounts, LeaseError, LeaseGrant};

@@ -17,7 +17,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.5 Leases + `lease` mode (done 2026-11-27 — `evidence/T1.5.md`)
 - [x] T1.6 Stats, stale-commit accounting, tracing (done 2026-11-28 — `evidence/T1.6.md`)
 - [x] T1.7 WAL durability, replay, crash test (done 2026-11-28 — `evidence/T1.7.md`)
-- [ ] T1.8 MutexStore + criterion microbenchmark
+- [x] T1.8 MutexStore + criterion microbenchmark (done 2026-11-28 — `evidence/T1.8.md`)
 - [ ] T1.9 Load generator + server overhead + memory
 - **Part 2 — Java agents** (S17–S25)
 - [ ] T2.1 Maven project + ApiClient + contract tests
@@ -141,8 +141,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.3 (can run in parallel with T1.4–T1.7)
 - **Build:** `store/mutex.rs`; run the full store test suite against both stores; `benches/store.rs` (criterion) with threads 1/4/16/64 × read-heavy 90/10 and write-heavy 10/90 on 1 hot record and on 64 records.
 - **Done when:**
-  - [ ] Both stores pass all store and stress tests.
-  - [ ] `make microbench` produces a criterion report; evidence has a summary table (ops/s per config, both stores), including any configs where mutex wins.
+  - [x] Both stores pass all store and stress tests.
+  - [x] `make microbench` produces a criterion report; evidence has a summary table (ops/s per config, both stores), including any configs where mutex wins.
 - **Evidence:** test output for both stores; summary table; machine info.
 
 ### T1.9 — Load generator, server overhead, memory
