@@ -11,6 +11,7 @@ from pathlib import Path
 import matplotlib
 
 matplotlib.use("Agg")
+matplotlib.rcParams["svg.hashsalt"] = "agentguard"  # stable element ids: reruns give identical SVGs
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 
@@ -38,7 +39,9 @@ def spread(df: pd.DataFrame, column: str) -> pd.DataFrame:
 def save(fig, charts: Path, name: str) -> list[Path]:
     paths = [charts / f"{name}.png", charts / f"{name}.svg"]
     for p in paths:
-        fig.savefig(p, dpi=150 if p.suffix == ".png" else None, bbox_inches="tight")
+        # No creation date in the files, so `make plots` on the same CSV changes nothing.
+        meta = {"Date": None} if p.suffix == ".svg" else {}
+        fig.savefig(p, dpi=150 if p.suffix == ".png" else None, bbox_inches="tight", metadata=meta)
     plt.close(fig)
     return paths
 

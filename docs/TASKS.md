@@ -33,7 +33,7 @@ Rules (from `CLAUDE.md`):
 - [x] T3.3 Charts + summary table (done 2026-11-28 — `evidence/T3.3.md`)
 - [x] T3.4 Hypotheses H1–H5 + CoAgent comparison (done 2026-11-28 — `evidence/T3.4.md`)
 - [x] T3.5 README (done 2026-11-28 — `evidence/T3.5.md`)
-- [ ] T3.6 Final verification + claims audit
+- [x] T3.6 Final verification + claims audit (done 2026-11-28 — `evidence/T3.6.md`; learning audit deferred, ADR-018)
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
 - [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
 - [x] T4.2 Conditional GET + version-validated client cache (done 2026-11-28 — `evidence/T4.2.md`)
@@ -277,13 +277,13 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T3.5
 - **Build:** fresh clone into a temp dir; run `make verify && make bench-quick && make plots`; run `/verify` command (`.claude/commands/verify.md`).
 - **Done when:**
-  - [ ] Fresh clone run succeeds; OS recorded. If both Linux and macOS are available, run on both; otherwise note which OS was not tested (NFR-PORT-01).
-  - [ ] Evidence files contain only real output — no placeholders (NFR-EVID-03).
-  - [ ] Source files over ~400 lines listed, each split or justified in `DECISIONS.md` (NFR-MAINT-07).
-  - [ ] Every checked task has an evidence file with a commit SHA that exists in `git log`.
-  - [ ] Requirement coverage table: every MUST FR/NFR → task → evidence file; SHOULDs done or deferred in `DECISIONS.md`.
-  - [ ] Claims audit: 0 untraced README numbers.
-  - [ ] `make learning-audit` passes; SKIPPED gates, overruns and still-open weak topics are listed in the evidence.
+  - [x] Fresh clone run succeeds; OS recorded. If both Linux and macOS are available, run on both; otherwise note which OS was not tested (NFR-PORT-01).
+  - [x] Evidence files contain only real output — no placeholders (NFR-EVID-03).
+  - [x] Source files over ~400 lines listed, each split or justified in `DECISIONS.md` (NFR-MAINT-07).
+  - [x] Every checked task has an evidence file with a commit SHA that exists in `git log`.
+  - [x] Requirement coverage table: every MUST FR/NFR → task → evidence file; SHOULDs done or deferred in `DECISIONS.md`.
+  - [x] Claims audit: 0 untraced README numbers.
+  - [ ] `make learning-audit` passes (deferred, ADR-018); SKIPPED gates, overruns and still-open weak topics are listed in the evidence.
 - **Evidence:** fresh-clone transcript; coverage table; claims audit result; learning audit output.
 
 ---

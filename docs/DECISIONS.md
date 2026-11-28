@@ -366,3 +366,13 @@ Template:
   4. **The client cache stays in the HLD as a lab with its finding:** 0 hits in the benchmark workload, why, and when it would help.
 - Consequences: `docs/HLD.md` 1.0, sections 8, 9 and 11 and §4.3.
 - Evidence: `evidence/T4.5.md`.
+
+## ADR-039 — Final audit decisions (T3.6)
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **NFR-COST-02 and NFR-COST-03 are not applicable until T2.7.** NFR-COST-02 is "MUST (if FR-A06 built)", and FR-A06 (real LLM, COULD) is T2.7, deferred until after the project. NFR-COST-03 concerns pricing for `$` figures: the project outputs none (token cost counts tokens; the README says there is no pricing model). Both become due with T2.7.
+  2. **Test files over ~400 lines are kept whole (NFR-MAINT-07):** `server/tests/wal.rs` (627), `server/src/apply/tests.rs` (514), `server/tests/http_api.rs` (407). Each holds one module's cases around shared helpers (server start/kill, `run()` at a fixed incarnation, `send`/`seeded`); splitting them would duplicate the helpers or add a test-support crate. Every production source file is ≤ 400 lines.
+  3. **NFR-PORT-01 was checked on macOS only.** No Linux machine was available, so Linux is listed as not tested. The scripts avoid macOS-only tools except `sysctl` for the machine line, and they fall back to `nproc` / `/proc/cpuinfo`.
+  4. **The fresh-clone check reused the existing Cargo build directory** (`CARGO_TARGET_DIR`), because the disk had 3.5 GiB free. The clone's own sources were compiled; only already-built dependency crates were reused. Maven and the scripts ran from the clone.
+  5. **NFR-LEARN-01..04 stay deferred (ADR-018).** `make learning-audit` reports FAIL for the tasks ticked without gates, as ADR-018 says it will; the list is in `evidence/T3.6.md`.
+- Evidence: `evidence/T3.6.md`.
