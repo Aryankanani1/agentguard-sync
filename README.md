@@ -117,19 +117,19 @@ More charts: `results/charts/time_to_commit_p95.png`, `results/charts/conflicts_
 
 **16 agents** (mean [min–max] over 3 seeds; `results/SUMMARY.md`):
 
-| Strategy | records | token cost vs S0 | speedup vs S0 | p95 time to commit (simulated s) | conflicts / task | failed tasks (of 128) |
-|---|---|---|---|---|---|---|
-| S0 SERIAL | 1 | 1.00 | 1.00 | 91.5 | 0.00 | 0.0 |
-| S1 LWW | 1 | 1.00 | 8.32 | 10.9 | 0.00 | 0.0 (but loses updates) |
-| S2 LEASE | 1 | 1.00 | 1.01 | 330.1 [275.4–372.8] | 0.00 | 0.0 |
-| S3 OCC_RECORD | 1 | 4.03 [4.00–4.09] | 1.97 | 28.4 | 3.49 | 60.3 |
-| S4 OCC_FIELD | 1 | 2.81 [2.75–2.86] | 2.21 | 23.7 | 1.86 | 28.7 |
-| S5 OCC_FIELD_REBASE | 1 | 5.72 [5.55–5.90] | 3.88 | 20.2 | 2.31 | 17.7 |
-| S2 LEASE | 4 | 1.00 | 3.04 [2.48–3.35] | 62.1 | 0.00 | 0.0 |
-| S4 OCC_FIELD | 4 | 1.83 | 3.26 | 25.5 | 0.74 | 4.0 |
-| S5 OCC_FIELD_REBASE | 4 | 2.78 | 5.47 [5.28–5.61] | 15.6 | 0.79 | 2.0 |
+| Strategy | records | token cost vs S0 | per committed task vs S0 | speedup vs S0 | p95 time to commit (simulated s) | conflicts / task | failed tasks (of 128) |
+|---|---|---|---|---|---|---|---|
+| S0 SERIAL | 1 | 1.00 | 1.00 | 1.00 | 91.5 | 0.00 | 0.0 |
+| S1 LWW | 1 | 1.00 | 1.00 | 8.32 | 10.9 | 0.00 | 0.0 (but loses updates) |
+| S2 LEASE | 1 | 1.00 | 1.00 | 1.01 | 330.1 [275.4–372.8] | 0.00 | 0.0 |
+| S3 OCC_RECORD | 1 | 4.03 [4.00–4.09] | **7.63** [7.54–7.71] | 1.97 | 28.4 | 3.49 | 60.3 |
+| S4 OCC_FIELD | 1 | 2.81 [2.75–2.86] | **3.62** [3.55–3.67] | 2.21 | 23.7 | 1.86 | 28.7 |
+| S5 OCC_FIELD_REBASE | 1 | 5.72 [5.55–5.90] | **6.63** [6.57–6.75] | 3.88 | 20.2 | 2.31 | 17.7 |
+| S2 LEASE | 4 | 1.00 | 1.00 | 3.04 [2.48–3.35] | 62.1 | 0.00 | 0.0 |
+| S4 OCC_FIELD | 4 | 1.83 | 1.89 | 3.26 | 25.5 | 0.74 | 4.0 |
+| S5 OCC_FIELD_REBASE | 4 | 2.78 | 2.83 | 5.47 [5.28–5.61] | 15.6 | 0.79 | 2.0 |
 
-Under contention, OCC strategies finish less work in their makespan, because failed tasks stop early. So read speedup next to failed tasks.
+Under contention, OCC strategies finish less work in their makespan, because failed tasks stop early. So read speedup next to failed tasks. For the same reason the plain token ratio flatters strategies that fail tasks: "per committed task" divides tokens by the tasks that actually committed (S3 at 16 agents: 4.03 → 7.63; ADR-042).
 
 **Hypotheses** (`docs/REQUIREMENTS.md §7`; verdict rules and the pandas script in `results/ANALYSIS.md`):
 

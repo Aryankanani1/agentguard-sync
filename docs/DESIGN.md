@@ -444,6 +444,7 @@ Rebase correctness: fields **not** listed in the 409 did not change versions (th
 |---|---|
 | `tokens_total` | Σ (input + output) over all LLM calls in the run (full + rebase), including failed tasks |
 | `token_cost_ratio` | `tokens_total(strategy) / tokens_total(S0)` for the same seed, agents, records (**headline metric**, comparable to CoAgent) |
+| cost per committed task | `(tokens_total / tasks_committed)` over S0's, derived from `runs.csv` by `bench/plot.py` and `bench/hypotheses.py`. Charges failed tasks' tokens to the work actually done; S0 commits every task (review fix, ADR-042) |
 | `makespan_s` | (last task end − first task start) / time_scale → simulated seconds |
 | `speedup` | `makespan(S0) / makespan(strategy)` |
 | `time_to_commit` | per task: commit time − task start (includes lease waits, retries), in simulated seconds; report p50/p95/p99 |

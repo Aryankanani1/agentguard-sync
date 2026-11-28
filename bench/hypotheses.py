@@ -9,8 +9,12 @@ import sys
 import pandas as pd
 
 df = pd.read_csv(sys.argv[1] if len(sys.argv) > 1 else "results/runs.csv")
+# Tokens per committed task over S0's: charges failed tasks' tokens to the work actually done.
+per = df["tokens_total"] / df["tasks_committed"]
+s0 = df.assign(per=per)[df["strategy"] == "SERIAL"].set_index(["seed", "agents", "records"])["per"]
+df["cost_per_committed_ratio"] = per / df.set_index(["seed", "agents", "records"]).index.map(s0).to_numpy()
 m = df.groupby(["strategy", "records", "agents"])[
-    ["token_cost_ratio", "speedup", "conflicts_per_task", "tasks_failed"]].mean()
+    ["token_cost_ratio", "cost_per_committed_ratio", "speedup", "conflicts_per_task", "tasks_failed"]].mean()
 CELLS = sorted({(r, a) for _, r, a in m.index})
 
 
@@ -35,7 +39,9 @@ print("H3  S5 vs S4 token_cost_ratio, 1 record, >= 4 agents (S5 lower?)")
 for a in [x for x in sorted(df["agents"].unique()) if x >= 4]:
     t4, t5 = v("OCC_FIELD", 1, a, "token_cost_ratio"), v("OCC_FIELD_REBASE", 1, a, "token_cost_ratio")
     s4, s5 = v("OCC_FIELD", 1, a, "speedup"), v("OCC_FIELD_REBASE", 1, a, "speedup")
-    print(f"    agents={a:2d}: tokens S4 {t4:.2f} S5 {t5:.2f}  S5 lower={t5 < t4} | speedup S4 {s4:.2f} S5 {s5:.2f}")
+    c4, c5 = v("OCC_FIELD", 1, a, "cost_per_committed_ratio"), v("OCC_FIELD_REBASE", 1, a, "cost_per_committed_ratio")
+    print(f"    agents={a:2d}: tokens S4 {t4:.2f} S5 {t5:.2f}  S5 lower={t5 < t4} | per committed task S4 {c4:.2f} "
+          f"S5 {c5:.2f}  S5 lower={c5 < c4} | speedup S4 {s4:.2f} S5 {s5:.2f}")
 
 print("H4  S2 token_cost_ratio (~1.0?) and speedup below every OCC strategy (S3-S5) in the cell?")
 s2 = df[df["strategy"] == "LEASE"]["token_cost_ratio"]
@@ -60,6 +66,12 @@ for a in [4, 8, 16]:
     cells = [f"{s} {v(s, 1, a, 'token_cost_ratio'):.2f}x / {v(s, 1, a, 'speedup'):.2f}x"
              for s in ["LEASE", "OCC_RECORD", "OCC_FIELD", "OCC_FIELD_REBASE"]]
     print(f"    agents={a:2d}: " + " | ".join(cells))
+
+print("Token cost per committed task vs S0 (1 record), next to the plain ratio")
+for a in sorted(df["agents"].unique()):
+    print(f"    agents={a:2d}: " + ", ".join(
+        f"{s} {v(s, 1, a, 'token_cost_ratio'):.2f} -> {v(s, 1, a, 'cost_per_committed_ratio'):.2f}"
+        for s in ["LEASE", "OCC_RECORD", "OCC_FIELD", "OCC_FIELD_REBASE"]))
 
 print("Failed tasks (mean per run; 64 tasks at 8 agents, 128 at 16) on 1 record")
 for a in sorted(df["agents"].unique()):

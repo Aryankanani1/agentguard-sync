@@ -407,3 +407,8 @@ Template:
   - Limits: one model, 20 tasks, one seed, temperature 0, illustrative prices.
   - The prompts give the balance in raw cents without a unit, and the model read it as dollars (`results/calibration/samples.txt`). That doesn't affect the token ratio.
 - Evidence: `evidence/T2.7.md`.
+
+## ADR-042 — Review fixes after completion
+- Date / Status: 2026-11-28 / Accepted (owner chose all three fixes from an external review)
+- Decision:
+  1. **Token cost per committed task.** `token_cost_ratio` counts the tokens of failed tasks but not the work they never finished, so it flatters strategies that give up. A derived metric, `(tokens_total / tasks_committed)` over S0's for the same seed, agents and records, is computed by `bench/plot.py` and `bench/hypotheses.py` from `runs.csv` (columns unchanged, no rerun). It appears next to the plain ratio in `SUMMARY.md`, the README, `ANALYSIS.md` and `HLD.md`. On 1 record at 16 agents: S3 4.03 → 7.63, S4 2.81 → 3.62, S5 5.72 → 6.63. Every verdict is unchanged; H3 stays refuted on both measures.

@@ -13,7 +13,7 @@ Every number below is a mean over the 3 seeds, printed by `python3 bench/hypothe
 |---|---|---|---|
 | H1 | S3 token cost ratio vs serial grows with the number of agents | **Supported** | S3 `token_cost_ratio` at 2/4/8/16 agents: 1 record 1.31 → 2.00 → 2.97 → 4.03; 4 records 1.17 → 1.39 → 1.88 → 2.63. It rises at every step in both. |
 | H2 | S4 has fewer conflicts and lower token cost than S3 on the mixed CRM workload | **Supported at 4–16 agents; not at 2 agents** (S3 = S4 exactly) | At 4/8/16 agents S4 is lower on both in all 6 cells. On 1 record, conflicts per task S3 1.11/2.26/3.49 vs S4 0.56/1.32/1.86, tokens 2.00/2.97/4.03 vs 1.56/2.25/2.81. On 4 records, conflicts 0.38/0.90/1.70 vs 0.20/0.46/0.74, tokens 1.39/1.88/2.63 vs 1.24/1.52/1.83. At 2 agents the runs are identical run for run (1 record: 0.21 conflicts per task, ratio 1.31; 4 records: 0.10, 1.17). |
-| H3 | S5 has lower token cost than S4 at ≥ 4 agents on 1 record | **Refuted** | S5 vs S4 `token_cost_ratio` on 1 record: 4 agents 2.04 vs 1.56, 8 agents 3.98 vs 2.25, 16 agents 5.72 vs 2.81. S5 is higher in every cell. |
+| H3 | S5 has lower token cost than S4 at ≥ 4 agents on 1 record | **Refuted** | S5 vs S4 `token_cost_ratio` on 1 record: 4 agents 2.04 vs 1.56, 8 agents 3.98 vs 2.25, 16 agents 5.72 vs 2.81. Per committed task (which charges failed tasks' tokens to the work actually done): 2.06 vs 1.61, 4.29 vs 2.59, 6.63 vs 3.62. S5 is higher in every cell on both measures. |
 | H4 | S2 has token cost ≈ 1.0× serial but low speedup, because agents wait for each other's LLM calls | **Token cost: supported. Low speedup: supported on 1 record (4–16 agents); refuted on 4 records (2–8 agents)** | S2 `token_cost_ratio` 0.999–1.000 over all 24 runs. Speedup on 1 record 1.01–1.02; below every OCC strategy at 4, 8 and 16 agents, but not at 2 agents (S3 0.95). On 4 records, speedup 1.39 / 2.12 / 2.92 at 2/4/8 agents, above the lowest OCC strategy (1.12 / 1.55 / 2.11); at 16 agents 3.04 vs 3.06, just below. |
 | H5 | S1 is fastest but violates I1/I3 | **Supported** | S1 has the highest speedup in 8/8 cells (1 record: 1.40 / 2.27 / 4.14 / 8.32; 4 records: 1.39 / 2.26 / 4.16 / 8.31). At 4 records and 2 agents the margin is narrow: 1.3933 vs S2's 1.3904. S1 fails I1 or I3 in 24/24 runs (I3 24/24, I1 12/24). |
 
@@ -31,6 +31,14 @@ Every number below is a mean over the 3 seeds, printed by `python3 bench/hypothe
 - **H4 on 4 records:** a lease covers one record, so agents working on different records do not wait for each other. That gives speedup 2–3× at 4–8 agents. On one shared record the lease serializes everything (speedup ≈ 1.0), as predicted.
 
 ## Other findings (not hypotheses)
+
+- **`token_cost_ratio` understates the cost of failed tasks.** It counts a failed task's tokens but not the work it never finished. Per committed task (`tokens_total / tasks_committed` over S0's; review fix, ADR-042), on 1 record at 16 agents:
+  - S3 rises from 4.03 to **7.63** (60.3 of 128 tasks failed);
+  - S4 from 2.81 to **3.62**;
+  - S5 from 5.72 to **6.63**;
+  - S2 stays 1.00, since it has no failures.
+
+  The order and every verdict are unchanged, but record-mode OCC (S3) is far worse than the plain ratio suggests. Both columns are in `results/SUMMARY.md`.
 
 - **Lease tail latency:** on 1 record at 16 agents, S2's p95 time to commit is 330.1 s [275.4–372.8], against 91.5 s for S0 (`results/SUMMARY.md`). Both run one task at a time, but S0 admits tasks in round order (ADR-031), while lease polling is first come, first served, so an unlucky agent keeps losing the race.
 - **Failed tasks under contention:** on 1 record at 16 agents, S3, S4 and S5 failed 60.3, 28.7 and 17.7 of 128 tasks (6 attempts each, FR-C07). The invariants still hold, because a failed task commits nothing. Their makespan, speedup and time to commit cover the committed tasks only, so at high contention they describe *less completed work* than S0's. Read the speedups together with the failed-task column.
@@ -68,8 +76,12 @@ import sys
 import pandas as pd
 
 df = pd.read_csv(sys.argv[1] if len(sys.argv) > 1 else "results/runs.csv")
+# Tokens per committed task over S0's: charges failed tasks' tokens to the work actually done.
+per = df["tokens_total"] / df["tasks_committed"]
+s0 = df.assign(per=per)[df["strategy"] == "SERIAL"].set_index(["seed", "agents", "records"])["per"]
+df["cost_per_committed_ratio"] = per / df.set_index(["seed", "agents", "records"]).index.map(s0).to_numpy()
 m = df.groupby(["strategy", "records", "agents"])[
-    ["token_cost_ratio", "speedup", "conflicts_per_task", "tasks_failed"]].mean()
+    ["token_cost_ratio", "cost_per_committed_ratio", "speedup", "conflicts_per_task", "tasks_failed"]].mean()
 CELLS = sorted({(r, a) for _, r, a in m.index})
 
 
@@ -94,7 +106,9 @@ print("H3  S5 vs S4 token_cost_ratio, 1 record, >= 4 agents (S5 lower?)")
 for a in [x for x in sorted(df["agents"].unique()) if x >= 4]:
     t4, t5 = v("OCC_FIELD", 1, a, "token_cost_ratio"), v("OCC_FIELD_REBASE", 1, a, "token_cost_ratio")
     s4, s5 = v("OCC_FIELD", 1, a, "speedup"), v("OCC_FIELD_REBASE", 1, a, "speedup")
-    print(f"    agents={a:2d}: tokens S4 {t4:.2f} S5 {t5:.2f}  S5 lower={t5 < t4} | speedup S4 {s4:.2f} S5 {s5:.2f}")
+    c4, c5 = v("OCC_FIELD", 1, a, "cost_per_committed_ratio"), v("OCC_FIELD_REBASE", 1, a, "cost_per_committed_ratio")
+    print(f"    agents={a:2d}: tokens S4 {t4:.2f} S5 {t5:.2f}  S5 lower={t5 < t4} | per committed task S4 {c4:.2f} "
+          f"S5 {c5:.2f}  S5 lower={c5 < c4} | speedup S4 {s4:.2f} S5 {s5:.2f}")
 
 print("H4  S2 token_cost_ratio (~1.0?) and speedup below every OCC strategy (S3-S5) in the cell?")
 s2 = df[df["strategy"] == "LEASE"]["token_cost_ratio"]
@@ -120,6 +134,12 @@ for a in [4, 8, 16]:
              for s in ["LEASE", "OCC_RECORD", "OCC_FIELD", "OCC_FIELD_REBASE"]]
     print(f"    agents={a:2d}: " + " | ".join(cells))
 
+print("Token cost per committed task vs S0 (1 record), next to the plain ratio")
+for a in sorted(df["agents"].unique()):
+    print(f"    agents={a:2d}: " + ", ".join(
+        f"{s} {v(s, 1, a, 'token_cost_ratio'):.2f} -> {v(s, 1, a, 'cost_per_committed_ratio'):.2f}"
+        for s in ["LEASE", "OCC_RECORD", "OCC_FIELD", "OCC_FIELD_REBASE"]))
+
 print("Failed tasks (mean per run; 64 tasks at 8 agents, 128 at 16) on 1 record")
 for a in sorted(df["agents"].unique()):
     print(f"    agents={a:2d}: " + ", ".join(f"{s} {v(s, 1, a, 'tasks_failed'):.1f}"
@@ -141,9 +161,9 @@ H2  S4 vs S3: conflicts_per_task and token_cost_ratio (S4 lower on both?)
     records=4 agents= 8: conflicts S3 0.90 S4 0.46 | tokens S3 1.88 S4 1.52  S4 lower on both=True
     records=4 agents=16: conflicts S3 1.70 S4 0.74 | tokens S3 2.63 S4 1.83  S4 lower on both=True
 H3  S5 vs S4 token_cost_ratio, 1 record, >= 4 agents (S5 lower?)
-    agents= 4: tokens S4 1.56 S5 2.04  S5 lower=False | speedup S4 1.28 S5 1.74
-    agents= 8: tokens S4 2.25 S5 3.98  S5 lower=False | speedup S4 1.52 S5 2.41
-    agents=16: tokens S4 2.81 S5 5.72  S5 lower=False | speedup S4 2.21 S5 3.88
+    agents= 4: tokens S4 1.56 S5 2.04  S5 lower=False | per committed task S4 1.61 S5 2.06  S5 lower=False | speedup S4 1.28 S5 1.74
+    agents= 8: tokens S4 2.25 S5 3.98  S5 lower=False | per committed task S4 2.59 S5 4.29  S5 lower=False | speedup S4 1.52 S5 2.41
+    agents=16: tokens S4 2.81 S5 5.72  S5 lower=False | per committed task S4 3.62 S5 6.63  S5 lower=False | speedup S4 2.21 S5 3.88
 H4  S2 token_cost_ratio (~1.0?) and speedup below every OCC strategy (S3-S5) in the cell?
     S2 token_cost_ratio over all 24 runs: min 0.999 max 1.000
     records=1 agents= 2: S2 speedup 1.01, lowest OCC 0.95  S2 below all OCC=False
@@ -168,6 +188,11 @@ CoAgent comparison: ours on 1 shared record (token_cost_ratio / speedup vs S0)
     agents= 4: LEASE 1.00x / 1.02x | OCC_RECORD 2.00x / 1.12x | OCC_FIELD 1.56x / 1.28x | OCC_FIELD_REBASE 2.04x / 1.74x
     agents= 8: LEASE 1.00x / 1.01x | OCC_RECORD 2.97x / 1.40x | OCC_FIELD 2.25x / 1.52x | OCC_FIELD_REBASE 3.98x / 2.41x
     agents=16: LEASE 1.00x / 1.01x | OCC_RECORD 4.03x / 1.97x | OCC_FIELD 2.81x / 2.21x | OCC_FIELD_REBASE 5.72x / 3.88x
+Token cost per committed task vs S0 (1 record), next to the plain ratio
+    agents= 2: LEASE 1.00 -> 1.00, OCC_RECORD 1.31 -> 1.31, OCC_FIELD 1.31 -> 1.31, OCC_FIELD_REBASE 1.74 -> 1.82
+    agents= 4: LEASE 1.00 -> 1.00, OCC_RECORD 2.00 -> 2.25, OCC_FIELD 1.56 -> 1.61, OCC_FIELD_REBASE 2.04 -> 2.06
+    agents= 8: LEASE 1.00 -> 1.00, OCC_RECORD 2.97 -> 4.04, OCC_FIELD 2.25 -> 2.59, OCC_FIELD_REBASE 3.98 -> 4.29
+    agents=16: LEASE 1.00 -> 1.00, OCC_RECORD 4.03 -> 7.63, OCC_FIELD 2.81 -> 3.62, OCC_FIELD_REBASE 5.72 -> 6.63
 Failed tasks (mean per run; 64 tasks at 8 agents, 128 at 16) on 1 record
     agents= 2: OCC_RECORD 0.0, OCC_FIELD 0.0, OCC_FIELD_REBASE 0.7
     agents= 4: OCC_RECORD 3.7, OCC_FIELD 1.0, OCC_FIELD_REBASE 0.3
