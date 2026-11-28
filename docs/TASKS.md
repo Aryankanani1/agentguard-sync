@@ -31,7 +31,7 @@ Rules (from `CLAUDE.md`):
 - [x] T3.1 Matrix runner + presets + metadata (done 2026-11-27 — `evidence/T3.1.md`)
 - [x] T3.2 Run full matrix (done 2026-11-28 — `evidence/T3.2.md`)
 - [x] T3.3 Charts + summary table (done 2026-11-28 — `evidence/T3.3.md`)
-- [ ] T3.4 Hypotheses H1–H5 + CoAgent comparison
+- [x] T3.4 Hypotheses H1–H5 + CoAgent comparison (done 2026-11-28 — `evidence/T3.4.md`)
 - [ ] T3.5 README
 - [ ] T3.6 Final verification + claims audit
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
@@ -259,8 +259,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T3.3
 - **Build:** `results/ANALYSIS.md`: for H1–H5, verdict (supported / refuted / inconclusive) with the exact numbers and CSV filters used. Table comparing our OCC / lease / rebase ratios with CoAgent's published ratios (`DESIGN.md §14`) and listing workload differences.
 - **Done when:**
-  - [ ] Every verdict cites numbers that can be recomputed from `runs.csv` (include the pandas snippet).
-  - [ ] Refuted hypotheses are reported as refuted, not reworded.
+  - [x] Every verdict cites numbers that can be recomputed from `runs.csv` (include the pandas snippet).
+  - [x] Refuted hypotheses are reported as refuted, not reworded.
 - **Evidence:** `ANALYSIS.md`; the snippet's output.
 
 ### T3.5 — README
