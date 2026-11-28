@@ -213,7 +213,7 @@ Template:
 - Evidence: `evidence/T1.5.md`.
 
 ## ADR-025 — Commit-log details settled while building T1.7
-- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
 - Decision:
   1. **Replay is forgiving, never silent:** an unreadable line (e.g. a torn last line after `kill -9`) is skipped with a warning; a record with no `create` line at version 1 is skipped; a duplicate version keeps the first line; a gap or a kind mismatch stops that record at its last good version (NFR-REL-03). Warnings go to the log at startup.
   2. **Encode before the swap:** the store builds the JSON line after `apply()` and before the compare-and-swap, so an encoding failure returns 503 with nothing changed.
