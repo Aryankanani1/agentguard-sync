@@ -16,7 +16,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.4 HTTP API (create/get/commit/health) + error model + limits (done 2026-11-27 — `evidence/T1.4.md`)
 - [x] T1.5 Leases + `lease` mode (done 2026-11-27 — `evidence/T1.5.md`)
 - [x] T1.6 Stats, stale-commit accounting, tracing (done 2026-11-28 — `evidence/T1.6.md`)
-- [ ] T1.7 WAL durability, replay, crash test
+- [x] T1.7 WAL durability, replay, crash test (done 2026-11-28 — `evidence/T1.7.md`)
 - [ ] T1.8 MutexStore + criterion microbenchmark
 - [ ] T1.9 Load generator + server overhead + memory
 - **Part 2 — Java agents** (S17–S25)
@@ -126,14 +126,14 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.6
 - **Build:** `wal.rs` per `DESIGN.md §7`: writer task, `none|async|fsync`, contiguous-ack rule for `fsync`, replay with gap rule, graceful shutdown. `scripts/crash_test.sh`: start server (`fsync`), run loadgen-lite (or curl loop) that records acknowledged commits, `kill -9` mid-load, restart, compare state with acknowledged commits. Repeat with `async` and report loss.
 - **Done when:**
-  - [ ] Unit tests: replay of a valid log rebuilds identical snapshots; log with a gap stops at the gap and warns; out-of-order lines for one record replay correctly.
-  - [ ] Unit test for contiguous-ack: rv 18 arriving before rv 17 is acked only after 17 is durable.
-  - [ ] `make crash-test` (fsync): 0 acknowledged commits missing over 3 runs.
-  - [ ] `async` run: loss reported (count) and ≤ one flush interval of commits.
-  - [ ] SIGTERM → exit code 0, log flushed.
-  - [ ] Write-error test (injected failing writer, ADR-020): after a log write error, commits return 503 `storage_unavailable` without changing state, and GET still returns 200.
-  - [ ] Replay timing for 1,000,000 generated lines recorded (target < 10 s, SHOULD).
-  - [ ] Restart test: the new incarnation = largest in the log + 1, and its `start` line is fsynced before the server answers `/health` (ADR-021). Writer runs on a dedicated OS thread with one fsync per batch (ADR-022).
+  - [x] Unit tests: replay of a valid log rebuilds identical snapshots; log with a gap stops at the gap and warns; out-of-order lines for one record replay correctly.
+  - [x] Unit test for contiguous-ack: rv 18 arriving before rv 17 is acked only after 17 is durable.
+  - [x] `make crash-test` (fsync): 0 acknowledged commits missing over 3 runs.
+  - [x] `async` run: loss reported (count) and ≤ one flush interval of commits.
+  - [x] SIGTERM → exit code 0, log flushed.
+  - [x] Write-error test (injected failing writer, ADR-020): after a log write error, commits return 503 `storage_unavailable` without changing state, and GET still returns 200.
+  - [x] Replay timing for 1,000,000 generated lines recorded (target < 10 s, SHOULD).
+  - [x] Restart test: the new incarnation = largest in the log + 1, and its `start` line is fsynced before the server answers `/health` (ADR-021). Writer runs on a dedicated OS thread with one fsync per batch (ADR-022).
 - **Evidence:** test output; crash test output for fsync ×3 and async ×1; replay timing.
 
 ### T1.8 — MutexStore + microbenchmark

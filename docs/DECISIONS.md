@@ -211,3 +211,15 @@ Template:
   6. Lease functions take `now: Instant` so unit tests control time without sleeping; the store passes `Instant::now()` (monotonic).
 - Consequences: The known fencing gap (check before the CAS, `DESIGN.md §6`) is unchanged and documented.
 - Evidence: `evidence/T1.5.md`.
+
+## ADR-025 — Commit-log details settled while building T1.7
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **Replay is forgiving, never silent:** an unreadable line (e.g. a torn last line after `kill -9`) is skipped with a warning; a record with no `create` line at version 1 is skipped; a duplicate version keeps the first line; a gap or a kind mismatch stops that record at its last good version (NFR-REL-03). Warnings go to the log at startup.
+  2. **Encode before the swap:** the store builds the JSON line after `apply()` and before the compare-and-swap, so an encoding failure returns 503 with nothing changed.
+  3. **Creates are durable like commits:** a `create` line is written for version 1 and, in `fsync` mode, the 201 waits for it.
+  4. **`async` mode** writes its buffer to the OS every `--flush-interval-ms` (≥ 1, default 10) without `fsync`: `kill -9` loses at most that interval; power loss can lose more (documented limitation).
+  5. **New log file:** after the first `start` line, the parent directory is fsynced so the file's directory entry is durable too.
+  6. **Writer API:** `wal::writer::open` replays, writes and fsyncs the `start` line, then spawns the dedicated `wal-writer` thread (ADR-022); `WalWriter::shutdown` drains, flushes and fsyncs in both modes; a `LogFile` trait lets tests inject in-memory, slow or failing files.
+  7. **Store API:** `Store::create` returns `Created { snapshot, durable }`, `Committed` gained `durable`; the API awaits them in `fsync` mode.
+- Evidence: `evidence/T1.7.md`.

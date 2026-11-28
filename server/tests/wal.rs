@@ -1,0 +1,615 @@
+//! Commit-log durability (T1.7: FR-S13, NFR-REL-01..05, ADR-020/021/022).
+//! Fast tests run with `make test`. The `#[ignore]` ones start the real server
+//! binary, `kill -9` it under load and restart it; `scripts/crash_test.sh`
+//! runs them in release mode.
+
+use agentguard::api::{AppState, build_router};
+use agentguard::model::{CommitRequest, Field, Mode, Op, Value};
+use agentguard::stats::Stats;
+use agentguard::store::Store;
+use agentguard::store::arcswap::ArcSwapStore;
+use agentguard::wal::replay::{replay_file, replay_lines};
+use agentguard::wal::writer::{LogFile, LogMode, WalWriter};
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tower::ServiceExt;
+
+// ---- in-memory and failing log files -------------------------------------------
+
+#[derive(Clone, Default)]
+struct MemFile {
+    buf: Arc<Mutex<Vec<u8>>>,
+    fail: Arc<AtomicBool>,
+}
+
+impl Write for MemFile {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(io::Error::other("disk full (injected)"));
+        }
+        self.buf.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl LogFile for MemFile {
+    fn sync(&mut self) -> io::Result<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(io::Error::other("disk full (injected)"));
+        }
+        Ok(())
+    }
+    fn truncate(&mut self) -> io::Result<()> {
+        self.buf.lock().unwrap().clear();
+        Ok(())
+    }
+}
+
+fn scalar(v: Json) -> Field {
+    Field {
+        value: Value::Scalar(v),
+        version: 1,
+        updated_by: "system".into(),
+    }
+}
+
+fn req(agent: &str, mode: Mode, ops: Vec<Op>) -> CommitRequest {
+    CommitRequest {
+        agent_id: agent.into(),
+        task_id: format!("{agent}/0"),
+        mode,
+        incarnation: 1,
+        expected_record_version: None,
+        lease_id: None,
+        read_set: BTreeMap::new(),
+        ops,
+    }
+}
+
+#[test]
+fn replay_rebuilds_the_same_snapshots_the_store_has() {
+    let file = MemFile::default();
+    let stats = Arc::new(Stats::default());
+    let writer = WalWriter::spawn(
+        Box::new(file.clone()),
+        LogMode::Fsync,
+        Arc::clone(&stats),
+        vec![],
+    )
+    .unwrap();
+    let store = ArcSwapStore::with_wal(1, vec![], writer.handle(), Arc::clone(&stats));
+    let wait = |d: Option<agentguard::wal::writer::AckReceiver>| {
+        d.unwrap().blocking_recv().unwrap().unwrap()
+    };
+
+    let mut f = imbl::OrdMap::new();
+    f.insert("tier".to_string(), scalar(json!("gold")));
+    f.insert(
+        "notes".to_string(),
+        Field {
+            value: Value::Log(imbl::vector!["n0".to_string()]),
+            version: 1,
+            updated_by: "system".into(),
+        },
+    );
+    wait(store.create("c1", f).unwrap().durable);
+    wait(store.create("c2", imbl::OrdMap::new()).unwrap().durable);
+    for i in 0..20u64 {
+        let ops = vec![
+            Op::Set {
+                field: "tier".into(),
+                expected_version: 0,
+                value: json!(format!("t{i}")),
+            },
+            Op::Append {
+                field: "notes".into(),
+                value: format!("n{}", i + 1),
+            },
+        ];
+        wait(
+            store
+                .commit("c1", &req("billing-1", Mode::Unchecked, ops))
+                .unwrap()
+                .durable,
+        );
+        let ops = vec![Op::Append {
+            field: "log".into(),
+            value: format!("x{i}"),
+        }];
+        wait(
+            store
+                .commit("c2", &req("notes-4", Mode::Field, ops))
+                .unwrap()
+                .durable,
+        );
+    }
+    writer.shutdown();
+
+    let bytes = file.buf.lock().unwrap().clone();
+    assert_eq!(
+        stats.view(Default::default(), 0).wal_bytes,
+        bytes.len() as u64
+    );
+    let text = String::from_utf8(bytes).unwrap();
+    let replayed = replay_lines(text.lines().map(str::to_string));
+    assert!(replayed.warnings.is_empty(), "{:?}", replayed.warnings);
+    assert_eq!(replayed.records.len(), 2);
+    for (id, snapshot) in &replayed.records {
+        assert_eq!(*snapshot, *store.get(id).unwrap(), "record {id}");
+    }
+    println!(
+        "EVIDENCE replay_identical: records=2 lines={} c1_version={}",
+        replayed.lines, replayed.records[0].1.record_version
+    );
+}
+
+async fn call(
+    app: &axum::Router,
+    method: &str,
+    uri: &str,
+    body: Option<Json>,
+) -> (StatusCode, Json) {
+    let mut r = Request::builder().method(method).uri(uri);
+    let body = match body {
+        Some(b) => {
+            r = r.header(header::CONTENT_TYPE, "application/json");
+            Body::from(b.to_string())
+        }
+        None => Body::empty(),
+    };
+    let resp = app.clone().oneshot(r.body(body).unwrap()).await.unwrap();
+    let status = resp.status();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Json::Null))
+}
+
+/// ADR-022: with 16 threads committing at once, the writer fsyncs once per
+/// batch, so there are far fewer fsyncs than commits.
+#[test]
+fn fsync_mode_groups_commits_into_fewer_fsyncs() {
+    #[derive(Clone, Default)]
+    struct SlowSync {
+        syncs: Arc<AtomicU64>,
+    }
+    impl Write for SlowSync {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl LogFile for SlowSync {
+        fn sync(&mut self) -> io::Result<()> {
+            self.syncs.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(2)); // a disk flush takes time
+            Ok(())
+        }
+        fn truncate(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let file = SlowSync::default();
+    let stats = Arc::new(Stats::default());
+    let writer = WalWriter::spawn(
+        Box::new(file.clone()),
+        LogMode::Fsync,
+        Arc::clone(&stats),
+        vec![],
+    )
+    .unwrap();
+    let store = Arc::new(ArcSwapStore::with_wal(1, vec![], writer.handle(), stats));
+    let (threads, per_thread) = (16u64, 20u64);
+    for t in 0..threads {
+        let created = store.create(&format!("c{t}"), imbl::OrdMap::new()).unwrap();
+        created.durable.unwrap().blocking_recv().unwrap().unwrap();
+    }
+    let before = file.syncs.load(Ordering::SeqCst);
+    let handles: Vec<_> = (0..threads)
+        .map(|t| {
+            let store = Arc::clone(&store);
+            std::thread::spawn(move || {
+                for i in 0..per_thread {
+                    let ops = vec![Op::Append {
+                        field: "log".into(),
+                        value: format!("{t}-{i}"),
+                    }];
+                    let done = store
+                        .commit(&format!("c{t}"), &req("w", Mode::Field, ops))
+                        .unwrap();
+                    done.durable.unwrap().blocking_recv().unwrap().unwrap(); // wait like a handler
+                }
+            })
+        })
+        .collect();
+    handles.into_iter().for_each(|h| h.join().unwrap());
+    let syncs = file.syncs.load(Ordering::SeqCst) - before;
+    let commits = threads * per_thread;
+    println!(
+        "EVIDENCE group_commit: commits={commits} fsyncs={syncs} commits_per_fsync={:.1}",
+        commits as f64 / syncs as f64
+    );
+    assert!(
+        syncs < commits / 2,
+        "{syncs} fsyncs for {commits} commits: no grouping"
+    );
+    writer.shutdown();
+}
+
+#[tokio::test]
+async fn log_write_error_refuses_commits_but_reads_still_work() {
+    let file = MemFile::default();
+    let stats = Arc::new(Stats::default());
+    let writer = WalWriter::spawn(
+        Box::new(file.clone()),
+        LogMode::Fsync,
+        Arc::clone(&stats),
+        vec![],
+    )
+    .unwrap();
+    let store = Arc::new(ArcSwapStore::with_wal(1, vec![], writer.handle(), stats));
+    let app = build_router(AppState::new(store));
+    let commit = |v: u64| {
+        json!({ "agent_id": "a", "task_id": "a/0", "mode": "unchecked", "incarnation": 1,
+        "ops": [{ "op": "set", "field": "n", "expected_version": 0, "value": v }] })
+    };
+
+    assert_eq!(
+        call(&app, "POST", "/records", Some(json!({ "id": "c1" })))
+            .await
+            .0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        call(&app, "POST", "/records/c1/commit", Some(commit(1)))
+            .await
+            .0,
+        StatusCode::OK
+    );
+
+    file.fail.store(true, Ordering::SeqCst); // the disk is now full
+    // Caught mid-write: visible in memory but not durable → 503, outcome unknown (ADR-020).
+    let (status, body) = call(&app, "POST", "/records/c1/commit", Some(commit(2))).await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!("storage_unavailable")
+        )
+    );
+    let (_, before) = call(&app, "GET", "/records/c1", None).await;
+    // Every later commit is refused before validation: nothing changes.
+    let (status, body) = call(&app, "POST", "/records/c1/commit", Some(commit(3))).await;
+    assert_eq!(
+        (status, body["error"].clone()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!("storage_unavailable")
+        )
+    );
+    let (status, after) = call(&app, "GET", "/records/c1", None).await;
+    assert_eq!(status, StatusCode::OK, "reads keep working");
+    assert_eq!(after["record_version"], before["record_version"]);
+    let (status, _) = call(&app, "POST", "/records", Some(json!({ "id": "c2" }))).await;
+    assert_eq!(
+        status,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "creates are refused too"
+    );
+    writer.shutdown();
+}
+
+// ---- real-server tests (ignored by default; scripts/crash_test.sh) ----------------
+
+const SERVER: &str = env!("CARGO_BIN_EXE_agentguard-server");
+const WORKERS: usize = 16;
+
+fn temp_dir(name: &str) -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir =
+        std::env::temp_dir().join(format!("agentguard-{name}-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+async fn start(port: u16, args: &[&str]) -> Child {
+    let mut child = Command::new(SERVER)
+        .args(["--addr", &format!("127.0.0.1:{port}")])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let client = reqwest::Client::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Ok(r) = client
+            .get(format!("http://127.0.0.1:{port}/health"))
+            .send()
+            .await
+            && r.status().is_success()
+        {
+            return child;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    panic!("server on {port} did not become healthy");
+}
+
+fn base(port: u16) -> String {
+    format!("http://127.0.0.1:{port}")
+}
+
+async fn create_counters(client: &reqwest::Client, port: u16) -> u64 {
+    let mut inc = 0;
+    for i in 0..WORKERS {
+        let body =
+            json!({ "id": format!("r{i}"), "fields": { "n": { "kind": "scalar", "value": 0 } } });
+        let r: Json = client
+            .post(format!("{}/records", base(port)))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        inc = r["incarnation"].as_u64().unwrap();
+    }
+    inc
+}
+
+async fn read_counter(client: &reqwest::Client, port: u16, i: usize) -> (u64, u64, u64) {
+    let r: Json = client
+        .get(format!("{}/records/r{i}", base(port)))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let n = &r["fields"]["n"];
+    (
+        n["value"].as_u64().unwrap(),
+        n["version"].as_u64().unwrap(),
+        r["incarnation"].as_u64().unwrap(),
+    )
+}
+
+/// 16 workers each increment their own record (GET → commit) until the server is
+/// killed with SIGKILL; then restart and compare with what was acknowledged.
+async fn crash_run(mode: &str, port: u16, load: Duration) -> (u64, u64, u64, u64, f64) {
+    let dir = temp_dir(&format!("crash-{mode}"));
+    let wal = dir.join("commits.log");
+    let args = ["--durability", mode, "--wal-path", wal.to_str().unwrap()];
+    let mut server = start(port, &args).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let inc = create_counters(&client, port).await;
+    let acked: Vec<Arc<AtomicU64>> = (0..WORKERS).map(|_| Arc::new(AtomicU64::new(0))).collect();
+    let started = Instant::now();
+    let mut tasks = Vec::new();
+    for (i, acked_i) in acked.iter().enumerate() {
+        let (client, acked_i) = (client.clone(), Arc::clone(acked_i));
+        tasks.push(tokio::spawn(async move {
+            loop {
+                let Ok(resp) = client.get(format!("{}/records/r{i}", base(port))).send().await else { break };
+                let Ok(r) = resp.json::<Json>().await else { break };
+                let (n, v) = (r["fields"]["n"]["value"].as_u64().unwrap_or(0), r["fields"]["n"]["version"].as_u64().unwrap_or(0));
+                let body = json!({ "agent_id": format!("w{i}"), "task_id": format!("w{i}/{n}"), "mode": "field", "incarnation": inc,
+                    "ops": [{ "op": "set", "field": "n", "expected_version": v, "value": n + 1 }] });
+                match client.post(format!("{}/records/r{i}/commit", base(port))).json(&body).send().await {
+                    Ok(resp) if resp.status() == reqwest::StatusCode::OK => acked_i.store(n + 1, Ordering::SeqCst),
+                    Ok(_) => {}
+                    Err(_) => break,
+                }
+            }
+        }));
+    }
+    tokio::time::sleep(load).await;
+    server.kill().unwrap(); // SIGKILL: no flush, no shutdown hook
+    server.wait().unwrap();
+    let secs = started.elapsed().as_secs_f64();
+    for t in tasks {
+        let _ = t.await;
+    }
+    let mut server = start(port, &args).await;
+    let (mut acked_total, mut recovered_total, mut missing, mut extra) = (0, 0, 0, 0);
+    for (i, acked_i) in acked.iter().enumerate() {
+        let a = acked_i.load(Ordering::SeqCst);
+        let (r, _, _) = read_counter(&client, port, i).await;
+        acked_total += a;
+        recovered_total += r;
+        missing += a.saturating_sub(r);
+        extra += r.saturating_sub(a);
+        if mode == "fsync" {
+            assert!(
+                r <= a + 1,
+                "r{i}: recovered {r} > acknowledged {a} + 1 in-flight"
+            );
+        }
+    }
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    (acked_total, recovered_total, missing, extra, secs)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn crash_fsync_loses_no_acknowledged_commit_3_runs() {
+    for run in 1..=3 {
+        let (acked, recovered, missing, extra, secs) =
+            crash_run("fsync", 18300 + run, Duration::from_millis(1500)).await;
+        println!(
+            "EVIDENCE crash fsync run={run}: acked={acked} recovered={recovered} missing_acked={missing} durable_but_unacked={extra} load_s={secs:.2}"
+        );
+        assert_eq!(missing, 0, "fsync lost acknowledged commits");
+        assert!(acked > 0, "the load made no progress");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn crash_async_loss_is_within_one_flush_interval() {
+    let (acked, recovered, missing, extra, secs) =
+        crash_run("async", 18310, Duration::from_millis(1500)).await;
+    let per_interval = (acked as f64 / secs * 0.010).ceil() as u64; // commits in one 10 ms flush interval
+    let allowed = per_interval + WORKERS as u64; // + one in-flight commit per worker
+    println!(
+        "EVIDENCE crash async: acked={acked} recovered={recovered} lost_acked={missing} durable_but_unacked={extra} load_s={secs:.2} commits_per_10ms={per_interval} allowed={allowed}"
+    );
+    assert!(
+        missing <= allowed,
+        "async lost {missing} acknowledged commits, more than one flush interval ({allowed})"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn sigterm_flushes_the_log_and_exits_0() {
+    let dir = temp_dir("sigterm");
+    let wal = dir.join("commits.log");
+    // A 60 s flush interval: acknowledged lines sit in the buffer until shutdown flushes them.
+    let args = [
+        "--durability",
+        "async",
+        "--flush-interval-ms",
+        "60000",
+        "--wal-path",
+        wal.to_str().unwrap(),
+    ];
+    let port = 18320;
+    let mut server = start(port, &args).await;
+    let client = reqwest::Client::new();
+    let inc = create_counters(&client, port).await;
+    for k in 0..50u64 {
+        let body = json!({ "agent_id": "w0", "task_id": format!("w0/{k}"), "mode": "field", "incarnation": inc,
+            "ops": [{ "op": "set", "field": "n", "expected_version": k + 1, "value": k + 1 }] });
+        assert!(
+            client
+                .post(format!("{}/records/r0/commit", base(port)))
+                .json(&body)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .is_success()
+        );
+    }
+    let status = Command::new("kill")
+        .args(["-TERM", &server.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let exit = server.wait().unwrap();
+    assert_eq!(exit.code(), Some(0), "SIGTERM must exit 0");
+    let mut server = start(port, &args).await;
+    let (n, version, _) = read_counter(&client, port, 0).await;
+    println!("EVIDENCE sigterm: exit_code=0 committed=50 recovered={n} field_version={version}");
+    assert_eq!(n, 50);
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn start_lines(wal: &Path) -> Vec<u64> {
+    std::fs::read_to_string(wal)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Json>(l).ok())
+        .filter(|l| l["t"] == "start")
+        .map(|l| l["incarnation"].as_u64().unwrap())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore]
+async fn restart_starts_the_next_incarnation_before_serving() {
+    let dir = temp_dir("incarnation");
+    let wal = dir.join("commits.log");
+    let args = ["--durability", "fsync", "--wal-path", wal.to_str().unwrap()];
+    let port = 18330;
+    let mut server = start(port, &args).await;
+    let client = reqwest::Client::new();
+    let first = create_counters(&client, port).await;
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let mut server = start(port, &args).await;
+    // /health answered, so the new start line must already be on disk.
+    let on_disk = start_lines(&wal);
+    let (_, _, served) = read_counter(&client, port, 0).await;
+    println!("EVIDENCE incarnation: first={first} start_lines={on_disk:?} after_restart={served}");
+    assert_eq!(first, 1, "a fresh log starts at incarnation 1");
+    assert_eq!(on_disk, vec![1, 2]);
+    assert_eq!(served, 2);
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[ignore]
+fn replay_one_million_lines() {
+    let dir = temp_dir("replay");
+    let wal = dir.join("commits.log");
+    let (records, per_record) = (1_000u64, 1_000u64);
+    {
+        let mut out = io::BufWriter::new(std::fs::File::create(&wal).unwrap());
+        writeln!(out, r#"{{"t":"start","incarnation":1}}"#).unwrap();
+        for r in 0..records {
+            writeln!(out, r#"{{"t":"create","rid":"r{r}","rv":1,"fields":{{"n":{{"kind":"scalar","value":0,"version":1}},"notes":{{"kind":"log","value":[],"version":1}}}}}}"#).unwrap();
+            for rv in 2..=per_record {
+                if rv % 2 == 0 {
+                    writeln!(out, r#"{{"t":"commit","rid":"r{r}","rv":{rv},"agent":"w","task":"w/{rv}","changes":[{{"f":"n","k":"set","v":{rv},"fv":{}}}]}}"#, rv / 2 + 1).unwrap();
+                } else {
+                    writeln!(out, r#"{{"t":"commit","rid":"r{r}","rv":{rv},"agent":"w","task":"w/{rv}","changes":[{{"f":"notes","k":"append","v":"e{rv}","fv":{}}}]}}"#, rv / 2 + 1).unwrap();
+                }
+            }
+        }
+    }
+    let size = std::fs::metadata(&wal).unwrap().len();
+    let started = Instant::now();
+    let replayed = replay_file(&wal).unwrap();
+    let elapsed = started.elapsed();
+    println!(
+        "EVIDENCE replay: lines={} records={} bytes={size} elapsed_s={:.3} release={}",
+        replayed.lines,
+        replayed.records.len(),
+        elapsed.as_secs_f64(),
+        !cfg!(debug_assertions)
+    );
+    assert_eq!(replayed.lines as u64, 1 + records * per_record);
+    assert!(
+        replayed
+            .records
+            .iter()
+            .all(|(_, s)| s.record_version == per_record)
+    );
+    assert!(replayed.warnings.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        elapsed < Duration::from_secs(10),
+        "NFR-REL-04: replay took {elapsed:?}"
+    );
+}

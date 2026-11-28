@@ -32,6 +32,10 @@ learning-audit:
 server:
 	$(CARGO) run --release $(RUST) --bin agentguard-server -- --addr 127.0.0.1:8080
 
+# Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
+crash-test:
+	bash scripts/crash_test.sh
+
 # Concurrency stress tests: 5 rounds, release build, one test at a time (NFR-COR-03).
 stress:
 	@set -o pipefail; for i in 1 2 3 4 5; do \
@@ -47,7 +51,6 @@ clean:
 # Not built yet: each prints the task that builds it.
 test-integration: ; @echo "TODO T2.1"
 server-admin:     ; @echo "TODO T1.6"
-crash-test:       ; @echo "TODO T1.7"
 microbench:       ; @echo "TODO T1.8"
 loadgen:          ; @echo "TODO T1.9"
 smoke:            ; @echo "TODO T2.6"

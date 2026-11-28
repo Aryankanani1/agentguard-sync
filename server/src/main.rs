@@ -1,13 +1,17 @@
 //! `agentguard-server` command line and startup (DESIGN.md §8).
 
 use agentguard::api::{AppState, build_router};
+use agentguard::stats::Stats;
+use agentguard::store::Store;
 use agentguard::store::arcswap::ArcSwapStore;
+use agentguard::wal::writer::{LogMode, WalWriter, open as wal_open};
 use clap::{Parser, ValueEnum};
 use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::format::FmtSpan;
 
@@ -31,8 +35,8 @@ struct Cli {
     #[arg(long, default_value = "data/commits.log")]
     wal_path: PathBuf,
 
-    /// Flush interval of the `async` durability mode, in milliseconds.
-    #[arg(long, default_value_t = 10)]
+    /// Flush interval of the `async` durability mode, in milliseconds (≥ 1).
+    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     flush_interval_ms: u64,
 
     /// Enable `POST /admin/reset` (NFR-SEC-02).
@@ -78,14 +82,14 @@ async fn main() -> ExitCode {
         tracing::error!("--store mutex arrives in T1.8");
         return ExitCode::FAILURE;
     }
-    if cli.durability != Durability::None {
-        tracing::warn!("the commit log arrives in T1.7; running in memory only");
-    }
-    // ADR-021: without a log there is no previous incarnation to continue from,
-    // so pick a random 63-bit one; it differs on every start.
-    let incarnation = rand::random::<u64>() >> 1;
-    let state =
-        AppState::new(Arc::new(ArcSwapStore::new(incarnation))).with_admin(cli.enable_admin);
+    let (store, writer, incarnation) = match open_store(&cli) {
+        Ok(opened) => opened,
+        Err(e) => {
+            tracing::error!("cannot open the commit log {}: {e}", cli.wal_path.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let state = AppState::new(store).with_admin(cli.enable_admin);
     let listener = match tokio::net::TcpListener::bind(cli.addr).await {
         Ok(listener) => listener,
         Err(e) => {
@@ -97,13 +101,79 @@ async fn main() -> ExitCode {
         "agentguard-server started: {} incarnation={incarnation}",
         describe(&cli)
     );
-    match axum::serve(listener, build_router(state)).await {
-        Ok(()) => ExitCode::SUCCESS,
+    let served = axum::serve(listener, build_router(state))
+        .with_graceful_shutdown(shutdown_signal())
+        .await;
+    // NFR-REL-05: no more requests; write, flush and fsync everything queued.
+    if let Some(writer) = writer {
+        writer.shutdown();
+    }
+    match served {
+        Ok(()) => {
+            tracing::info!("agentguard-server stopped cleanly");
+            ExitCode::SUCCESS
+        }
         Err(e) => {
             tracing::error!("server error: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Without a log: an empty store with a random 63-bit incarnation (ADR-021).
+/// With one: replay it, durably start the next incarnation, then serve (T1.7).
+fn open_store(cli: &Cli) -> std::io::Result<(Arc<dyn Store>, Option<WalWriter>, u64)> {
+    let mode = match cli.durability {
+        Durability::None => {
+            let incarnation = rand::random::<u64>() >> 1;
+            return Ok((Arc::new(ArcSwapStore::new(incarnation)), None, incarnation));
+        }
+        Durability::Async => LogMode::Async {
+            flush_interval: Duration::from_millis(cli.flush_interval_ms),
+        },
+        Durability::Fsync => LogMode::Fsync,
+    };
+    let stats = Arc::new(Stats::default());
+    let opened = wal_open(&cli.wal_path, mode, Arc::clone(&stats))?;
+    for warning in &opened.replayed.warnings {
+        tracing::warn!("replay: {warning}");
+    }
+    tracing::info!(
+        lines = opened.replayed.lines,
+        records = opened.replayed.records.len(),
+        "replayed {}",
+        cli.wal_path.display()
+    );
+    let store = ArcSwapStore::with_wal(
+        opened.incarnation,
+        opened.replayed.records,
+        opened.writer.handle(),
+        stats,
+    );
+    Ok((Arc::new(store), Some(opened.writer), opened.incarnation))
+}
+
+/// SIGINT (Ctrl-C) or SIGTERM: stop accepting connections and finish in-flight requests.
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+    tracing::info!("shutdown signal received");
 }
 
 /// `tracing` to stderr: one line per finished request span (NFR-OBS-01). Level from

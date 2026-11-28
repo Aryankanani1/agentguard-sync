@@ -6,6 +6,7 @@ pub mod arcswap;
 use crate::apply::Rejection;
 use crate::lease::{LeaseCounts, LeaseError, LeaseGrant};
 use crate::model::{CommitRequest, Field, Snapshot, StatsResponse};
+use crate::wal::writer::AckReceiver;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -13,11 +14,7 @@ use std::time::Duration;
 /// Every store implementation (`arcswap` now, `mutex` in T1.8) passes the same tests.
 pub trait Store: Send + Sync {
     /// Create a record at record version 1. The caller sets each field's version (1) and `updated_by`.
-    fn create(
-        &self,
-        id: &str,
-        fields: imbl::OrdMap<String, Field>,
-    ) -> Result<Arc<Snapshot>, StoreError>;
+    fn create(&self, id: &str, fields: imbl::OrdMap<String, Field>) -> Result<Created, StoreError>;
     /// The current snapshot: one consistent version of the whole record.
     fn get(&self, id: &str) -> Option<Arc<Snapshot>>;
     /// Validate with `apply()` and install the result atomically.
@@ -40,12 +37,21 @@ pub trait Store: Send + Sync {
     fn lease_counts(&self) -> LeaseCounts;
 }
 
-/// A successful commit.
-#[derive(Debug, Clone, PartialEq)]
+/// A created record.
+#[derive(Debug)]
+pub struct Created {
+    pub snapshot: Arc<Snapshot>,
+    /// `fsync` mode: resolves once the create line is durable; await it before answering.
+    pub durable: Option<AckReceiver>,
+}
+
+/// A successful commit (visible already; durable once `durable` resolves).
+#[derive(Debug)]
 pub struct Committed {
     pub snapshot: Arc<Snapshot>,
     pub stale: bool,
     pub field_versions: BTreeMap<String, u64>,
+    pub durable: Option<AckReceiver>,
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -65,6 +71,9 @@ pub enum StoreError {
     LeaseInvalid(String),
     #[error("{0}")]
     LeaseNotFound(String),
+    /// The commit log can't be written (ADR-020).
+    #[error("{0}")]
+    StorageUnavailable(String),
 }
 
 impl From<LeaseError> for StoreError {

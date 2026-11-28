@@ -9,6 +9,7 @@ use crate::model::{
     StatsResponse, Value,
 };
 use crate::store::{Store, StoreError};
+use crate::wal::writer::AckReceiver;
 use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
@@ -99,13 +100,14 @@ async fn create_record(
 ) -> Result<(StatusCode, Json<CreateRecordResponse>), ApiError> {
     let incarnation = st.store.incarnation();
     let fields = validate_create(&req).map_err(|r| ApiError::from_store(r.into(), incarnation))?;
-    let snapshot = st
+    let created = st
         .store
         .create(&req.id, fields)
         .map_err(|e| ApiError::from_store(e, incarnation))?;
+    wait_durable(created.durable).await?;
     let body = CreateRecordResponse {
         id: req.id,
-        record_version: snapshot.record_version,
+        record_version: created.snapshot.record_version,
         incarnation,
     };
     Ok((StatusCode::CREATED, Json(body)))
@@ -186,6 +188,7 @@ async fn commit(
         .store
         .commit(&id, &req)
         .map_err(|e| ApiError::from_store(e, incarnation))?;
+    wait_durable(done.durable).await?;
     Ok(Json(CommitResponse {
         committed: true,
         record_version: done.snapshot.record_version,
@@ -193,6 +196,20 @@ async fn commit(
         field_versions: done.field_versions,
         stale: done.stale,
     }))
+}
+
+/// `fsync` mode: answer only once the change is durable. If the log fails first,
+/// the change is visible but not on disk — its outcome is unknown (ADR-020).
+async fn wait_durable(durable: Option<AckReceiver>) -> Result<(), ApiError> {
+    let Some(ack) = durable else { return Ok(()) };
+    match ack.await {
+        Ok(Ok(())) => Ok(()),
+        _ => Err(ApiError::StorageUnavailable(
+            "the commit log failed before this change was durable; its outcome is unknown \
+             and the node refuses commits until restart"
+                .into(),
+        )),
+    }
 }
 
 async fn acquire_lease(
@@ -292,6 +309,7 @@ pub enum ApiError {
         message: String,
     },
     LeaseInvalid(String),
+    StorageUnavailable(String),
 }
 
 impl ApiError {
@@ -324,6 +342,7 @@ impl ApiError {
             },
             StoreError::LeaseInvalid(m) => Self::LeaseInvalid(m),
             StoreError::LeaseNotFound(m) => Self::NotFound(m),
+            StoreError::StorageUnavailable(m) => Self::StorageUnavailable(m),
         }
     }
 }
@@ -353,6 +372,11 @@ impl IntoResponse for ApiError {
                 (StatusCode::PAYLOAD_TOO_LARGE, ErrorCode::PayloadTooLarge, m)
             }
             Self::LeaseInvalid(m) => (StatusCode::LOCKED, ErrorCode::LeaseInvalid, m),
+            Self::StorageUnavailable(m) => (
+                StatusCode::SERVICE_UNAVAILABLE,
+                ErrorCode::StorageUnavailable,
+                m,
+            ),
         };
         (status, Json(ErrorBody { error, message })).into_response()
     }

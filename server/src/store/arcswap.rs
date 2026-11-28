@@ -4,16 +4,18 @@
 //! `apply()`, and installs it with one compare-and-swap. If another commit got
 //! there first, the loop re-validates against the newer snapshot; a 409 is
 //! returned only when the caller's declared versions really changed (FR-S09).
+//! With a commit log, each change is sent to the writer after its swap.
 //!
 //! Lock-free scope (NFR-DOC-02): the per-record commit path never takes a lock.
 //! The record index is a `DashMap`, which uses sharded locks for lookup/insert.
 
-use super::{Committed, Store, StoreError};
-use crate::apply::Rejection;
-use crate::apply::apply;
+use super::{Committed, Created, Store, StoreError};
+use crate::apply::{Rejection, apply};
 use crate::lease::{LeaseCounts, LeaseGrant, LeaseTable};
 use crate::model::{CommitRequest, Field, Mode, Snapshot, StatsResponse};
 use crate::stats::Stats;
+use crate::wal::line::{commit_line, create_line};
+use crate::wal::writer::WalHandle;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -25,18 +27,54 @@ pub struct ArcSwapStore {
     records: DashMap<String, Arc<ArcSwap<Snapshot>>>,
     incarnation: AtomicU64,
     leases: LeaseTable,
-    /// Shared with the commit-log writer (T1.7), which adds `wal_bytes`.
+    /// Shared with the commit-log writer, which adds `wal_bytes`.
     stats: Arc<Stats>,
+    /// `None` with `--durability none`.
+    wal: Option<WalHandle>,
 }
 
 impl ArcSwapStore {
-    /// An empty store at `incarnation` (from the commit log at startup, T1.7).
+    /// An empty in-memory store (no commit log) at `incarnation`.
     pub fn new(incarnation: u64) -> Self {
         Self {
             records: DashMap::new(),
             incarnation: AtomicU64::new(incarnation),
             leases: LeaseTable::default(),
             stats: Arc::new(Stats::default()),
+            wal: None,
+        }
+    }
+
+    /// A store rebuilt from the commit log that writes every change to it (T1.7).
+    /// `stats` must be the same `Stats` the writer was given.
+    pub fn with_wal(
+        incarnation: u64,
+        records: Vec<(String, Snapshot)>,
+        wal: WalHandle,
+        stats: Arc<Stats>,
+    ) -> Self {
+        let store = Self {
+            records: DashMap::new(),
+            incarnation: AtomicU64::new(incarnation),
+            leases: LeaseTable::default(),
+            stats,
+            wal: Some(wal),
+        };
+        for (id, snapshot) in records {
+            store
+                .records
+                .insert(id, Arc::new(ArcSwap::from_pointee(snapshot)));
+        }
+        store
+    }
+
+    /// ADR-020: after a log write error, refuse before validating anything.
+    fn check_log(&self) -> Result<(), StoreError> {
+        match &self.wal {
+            Some(wal) if !wal.healthy() => Err(StoreError::StorageUnavailable(
+                "the commit log can't be written; commits are refused until restart".into(),
+            )),
+            _ => Ok(()),
         }
     }
 }
@@ -47,23 +85,34 @@ impl Default for ArcSwapStore {
     }
 }
 
+fn log_error(e: serde_json::Error) -> StoreError {
+    StoreError::StorageUnavailable(format!("could not encode the log line: {e}"))
+}
+
 impl Store for ArcSwapStore {
-    fn create(
-        &self,
-        id: &str,
-        fields: imbl::OrdMap<String, Field>,
-    ) -> Result<Arc<Snapshot>, StoreError> {
-        match self.records.entry(id.to_string()) {
-            Entry::Occupied(_) => Err(StoreError::AlreadyExists(id.to_string())),
+    fn create(&self, id: &str, fields: imbl::OrdMap<String, Field>) -> Result<Created, StoreError> {
+        self.check_log()?;
+        // Encode before inserting, so a failure changes nothing.
+        let line = match &self.wal {
+            Some(_) => Some(create_line(id, &fields).map_err(log_error)?),
+            None => None,
+        };
+        let snapshot = match self.records.entry(id.to_string()) {
+            Entry::Occupied(_) => return Err(StoreError::AlreadyExists(id.to_string())),
             Entry::Vacant(slot) => {
                 let snapshot = Arc::new(Snapshot {
                     record_version: 1,
                     fields,
                 });
                 slot.insert(Arc::new(ArcSwap::new(Arc::clone(&snapshot))));
-                Ok(snapshot)
+                snapshot
             }
-        }
+        }; // the index shard lock is released here, before the log is touched
+        let durable = match (&self.wal, line) {
+            (Some(wal), Some(line)) => wal.submit(id, 1, line),
+            _ => None,
+        };
+        Ok(Created { snapshot, durable })
     }
 
     fn get(&self, id: &str) -> Option<Arc<Snapshot>> {
@@ -71,6 +120,7 @@ impl Store for ArcSwapStore {
     }
 
     fn commit(&self, id: &str, req: &CommitRequest) -> Result<Committed, StoreError> {
+        self.check_log()?;
         // Clone the cell's Arc out so the index shard lock is released before the loop.
         let cell = self
             .records
@@ -96,16 +146,30 @@ impl Store for ArcSwapStore {
                     return Err(rejection.into()); // a conflict is final: no retry
                 }
             };
+            // Encode the log line before the swap: a failure here changes nothing.
+            let line = match &self.wal {
+                Some(_) => Some(
+                    commit_line(id, out.next.record_version, req, &out.field_versions)
+                        .map_err(log_error)?,
+                ),
+                None => None,
+            };
             let next = Arc::new(out.next);
             // `cur` is still alive here, so its address can't be reused by another
             // snapshot: pointer equality means "nobody committed since we loaded".
             let prev = cell.compare_and_swap(&cur, Arc::clone(&next));
             if Arc::ptr_eq(&prev, &cur) {
                 self.stats.commit(req.mode, out.stale);
+                // Visible now; durable once the writer says so (DESIGN.md §7).
+                let durable = match (&self.wal, line) {
+                    (Some(wal), Some(line)) => wal.submit(id, next.record_version, line),
+                    _ => None,
+                };
                 return Ok(Committed {
                     snapshot: next,
                     stale: out.stale,
                     field_versions: out.field_versions,
+                    durable,
                 });
             }
             // Lost the race: validate again against the newer snapshot.
@@ -118,7 +182,10 @@ impl Store for ArcSwapStore {
         self.leases.clear();
         self.stats.reset();
         // Versions restart at 1 for re-created records: old ones must not match (ADR-021).
-        self.incarnation.fetch_add(1, Ordering::Relaxed);
+        let incarnation = self.incarnation.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(wal) = &self.wal {
+            wal.reset(incarnation);
+        }
     }
 
     fn stats(&self) -> StatsResponse {
@@ -213,8 +280,8 @@ mod tests {
         let store = ArcSwapStore::default();
         store.create("c1", fields()).unwrap();
         assert_eq!(
-            store.create("c1", fields()),
-            Err(StoreError::AlreadyExists("c1".into()))
+            store.create("c1", fields()).unwrap_err(),
+            StoreError::AlreadyExists("c1".into())
         );
     }
 
