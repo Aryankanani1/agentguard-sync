@@ -9,6 +9,10 @@ publish = false
 name = "agentguard-server"
 path = "src/main.rs"
 
+[[bin]]
+name = "loadgen"
+path = "src/bin/loadgen/main.rs"
+
 # Versions pinned at T1.1 (2026-11-25); exact versions live in Cargo.lock.
 [dependencies]
 arc-swap = "1.9.5"

@@ -18,7 +18,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.6 Stats, stale-commit accounting, tracing (done 2026-11-28 — `evidence/T1.6.md`)
 - [x] T1.7 WAL durability, replay, crash test (done 2026-11-28 — `evidence/T1.7.md`)
 - [x] T1.8 MutexStore + criterion microbenchmark (done 2026-11-28 — `evidence/T1.8.md`)
-- [ ] T1.9 Load generator + server overhead + memory
+- [x] T1.9 Load generator + server overhead + memory (done 2026-11-28 — `evidence/T1.9.md`)
 - **Part 2 — Java agents** (S17–S25)
 - [ ] T2.1 Maven project + ApiClient + contract tests
 - [ ] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled)
@@ -150,9 +150,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.6
 - **Build:** `src/bin/loadgen/main.rs` + `http.rs` (reqwest + tokio; a directory so T4.1 can add `pg.rs`): modes `rmw` (GET → field commit with retry on 409), `append`, `populate N` (create N records × 20 fields). Reports throughput, p50/p99 latency, conflicts, CAS retries (from `/stats`).
 - **Done when:**
-  - [ ] `make loadgen` runs `rmw` on 1 hot record at concurrency 1, 16, 64 for 10 s each; p99 at concurrency 16 ≤ 2 ms (or the miss is reported honestly with analysis).
-  - [ ] `populate 10000`: RSS recorded (target < 256 MiB).
-  - [ ] Final balance check after `rmw` shows no lost updates.
+  - [x] `make loadgen` runs `rmw` on 1 hot record at concurrency 1, 16, 64 for 10 s each; p99 at concurrency 16 ≤ 2 ms (or the miss is reported honestly with analysis).
+  - [x] `populate 10000`: RSS recorded (target < 256 MiB).
+  - [x] Final balance check after `rmw` shows no lost updates.
 - **Evidence:** loadgen output table; RSS measurement; machine info.
 
 ---

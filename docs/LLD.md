@@ -100,7 +100,7 @@ What the store must do on every commit: compare **many** field versions (the rea
 
 | Option | How per-field OCC would work | Verdict |
 |---|---|---|
-| **In memory + append-only log (chosen)** | `apply()` on an in-memory snapshot; one pointer swap; one log line per commit; replay on restart | Simplest way to get atomic validate-and-write with rich 409s. Costs: data must fit in RAM (target < 256 MiB for 10,000 records × 20 fields, NFR-PERF-04 — not measured yet), restart time = replay (target < 10 s for 1,000,000 lines, NFR-REL-04 — not measured yet), one node |
+| **In memory + append-only log (chosen)** | `apply()` on an in-memory snapshot; one pointer swap; one log line per commit; replay on restart | Simplest way to get atomic validate-and-write with rich 409s. Costs: data must fit in RAM (10,000 records × 20 fields measured at 66 MiB RSS, target < 256 MiB, `evidence/T1.9.md`), restart time = replay (1,000,001 lines measured at 3.1 s, target < 10 s, `evidence/T1.7.md`), one node |
 | PostgreSQL | One row per field with a version column, then `SELECT … FOR UPDATE` on the read set, or `SERIALIZABLE` and retry on SQLSTATE 40001. Record-level OCC is easy: `UPDATE … WHERE version = $v` | Works, but every commit is a network round trip plus a WAL flush, and building the 409 body needs a second query. T4.1 measures the four SQL modes on the simple increment workload |
 | Redis `WATCH` / `MULTI` | Watch the whole key → record-level conflicts only, no per-field read sets | Too coarse (S-Bus compared against it) |
 | Embedded KV (RocksDB, sled) | Durable map, but we'd still write the CAS validation on top | Adds compaction and tuning for nothing at this size |

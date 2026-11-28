@@ -13,7 +13,7 @@
 
 AgentGuard is a traditional service inside the agent's loop. Validation is fast and deterministic: `apply()` is a pure function, so the same snapshot and request always give the same answer. The *order* of concurrent commits is not deterministic: whichever compare-and-swap lands first wins, and the other is re-validated. What is new is the clients. Each agent does **GET → LLM for 2–10 s → commit** (`DESIGN.md §1`, latency model §9.3). That multi-second gap between reading and writing is the whole reason the project exists.
 
-**The bottleneck is contention, not throughput.** Each agent commits roughly once every few seconds, so the design question is "what happens when two agents changed the same fields during that gap", not "how many requests per second can we handle". The target is that coordination stays a small part of task time: server round trips ≤ 1 % of total task time (NFR-PERF-02, measured by `server_time_share` in T3.2 — not measured yet) and commit p99 ≤ 2 ms at 16 concurrent clients (NFR-PERF-01, T1.9 — not measured yet).
+**The bottleneck is contention, not throughput.** Each agent commits roughly once every few seconds, so the design question is "what happens when two agents changed the same fields during that gap", not "how many requests per second can we handle". The target is that coordination stays a small part of task time: server round trips ≤ 1 % of total task time (NFR-PERF-02, measured by `server_time_share` in T3.2 — not measured yet) and commit p99 ≤ 2 ms at 16 concurrent clients (NFR-PERF-01): measured 1.07 ms on one hot record (`evidence/T1.9.md`; a full read-modify-write increment with its conflict retries took 25 ms at p99 there).
 
 **Don't hold locks while the model thinks.** A lease held during a 10-second LLM call blocks every other agent that wants **the same record** (leases are per record, `DESIGN.md §6`). So the main path is optimistic: versions plus a declared read set. Leases (strategy S2) are not wrong — they waste no tokens (hypothesis H4: ≈ 1.0× serial) — but agents wait for each other. That trade-off is what the benchmark measures.
 
@@ -301,8 +301,8 @@ sequenceDiagram
 
 | Quantity | Source | Value |
 |---|---|---|
-| Commits/s per node, p50/p99 at concurrency 1/16/64 | `loadgen` (T1.9) | not measured yet |
-| Memory for 10,000 records × 20 fields | T1.9 (target < 256 MiB, NFR-PERF-04) | not measured yet |
+| Commits/s per node, p50/p99 at concurrency 1/16/64 | `loadgen` (T1.9), one hot record, async | 7,404 / 2,822 / 937 increments/s; commit p99 0.16 / 1.07 / 3.37 ms; conflict-free appends 35,793 commits/s at 16 (`evidence/T1.9.md`) |
+| Memory for 10,000 records × 20 fields | T1.9 (target < 256 MiB, NFR-PERF-04) | 66 MiB RSS (8.3 MiB empty) (`evidence/T1.9.md`) |
 | Router added p99 | T4.4 (target ≤ 1 ms at 16, NFR-PERF-07) | not measured yet |
 | Load offered by agents | Assumption from the latency model (`DESIGN.md §9.3`): one commit per agent every ~2–10 s | 1,000 agents ≈ 100–500 commits/s (arithmetic on assumptions, not a measurement) |
 
