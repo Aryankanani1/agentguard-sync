@@ -39,7 +39,7 @@ Rules (from `CLAUDE.md`):
 - [x] T4.2 Conditional GET + version-validated client cache (done 2026-11-28 — `evidence/T4.2.md`)
 - [x] T4.3 Token-bucket rate limiter (done 2026-11-28 — `evidence/T4.3.md`)
 - [x] T4.4 Consistent-hash router + health checks + load-balancing lab (done 2026-11-28 — `evidence/T4.4.md`)
-- [ ] T4.5 High-level design document (`docs/HLD.md`)
+- [x] T4.5 High-level design document (`docs/HLD.md`) (done 2026-11-28 — `evidence/T4.5.md`)
 
 ---
 
@@ -345,7 +345,7 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T4.1, T4.2, T4.3, T4.4
 - **Build:** `docs/HLD.md` with the nine sections in `DESIGN.md §16.6` (Mermaid diagrams; numbers from `results/` and `evidence/`).
 - **Done when:**
-  - [ ] Every number cites a file in `results/` or `evidence/`.
-  - [ ] Every component named in a diagram exists in the repo (file or binary).
-  - [ ] Every failure mode states the expected behaviour and how it was observed (test or demo) or "not tested".
+  - [x] Every number cites a file in `results/` or `evidence/`.
+  - [x] Every component named in a diagram exists in the repo (file or binary).
+  - [x] Every failure mode states the expected behaviour and how it was observed (test or demo) or "not tested".
 - **Evidence:** list of numbers → source files; list of diagram components → repo paths.

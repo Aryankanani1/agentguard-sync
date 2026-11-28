@@ -355,3 +355,14 @@ Template:
   4. **Ports:** `scripts/cluster.sh` keeps the `§16.4` defaults (router 8080, nodes 8081–8083) and accepts `ROUTER_PORT` / `NODE_PORT_BASE`. On this machine 8081 is taken by an Expo/Metro dev server, so the demo used 18080–18083. It also has `start-node N` / `kill-node N` (kill -9) for the failure demo.
   5. **Tests run real nodes:** each test node gets its own runtime on its own thread, so killing it drops every connection, as a process exit does. Aborting an `axum::serve` task would leave keep-alive connections answering.
 - Evidence: `evidence/T4.4.md`.
+
+## ADR-038 — HLD final review with the owner (T4.5)
+- Date / Status: 2026-11-28 / Accepted (owner)
+- Context: with every lab measured, four HLD questions were put to the owner, each with a recommendation.
+- Decision:
+  1. **Router overhead (NFR-PERF-07 missed: +5.2 ms increment p99 at 16 workers, `evidence/T4.4.md`): accept and explain.** Per request the hop costs +0.05–0.16 ms (p50–p99 at concurrency 1), under 0.01 % of a 2–10 s LLM call. Retry loops multiply it. The fix, client-side routing on the same ring, goes in the scaling path, not into code.
+  2. **Scaling path order: replication per shard first.** A dead node's records being unavailable until restart is the biggest gap for a coordination service. Then rebalancing, client-side routing, more routers, multiple regions.
+  3. **Capacity is framed as agents per node:** measured increments/s divided by an assumed 0.2 commits/s per agent (one commit every ~5 s, `DESIGN.md §9.3`), labelled as arithmetic on an assumption.
+  4. **The client cache stays in the HLD as a lab with its finding:** 0 hits in the benchmark workload, why, and when it would help.
+- Consequences: `docs/HLD.md` 1.0, sections 8, 9 and 11 and §4.3.
+- Evidence: `evidence/T4.5.md`.
