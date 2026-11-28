@@ -13,7 +13,12 @@ import java.util.Map;
 /** The flags of {@code run} (FR-B01): {@code --name value} or {@code --name=value}. */
 public record RunConfig(
         String strategy, int agents, int records, int tasksPerAgent, long seed, double timeScale,
-        TokenModel model, LlmMode llm, URI url, Path out, int clientCacheSize) {
+        TokenModel model, LlmMode llm, URI url, Path out, int clientCacheSize, RealLlm real) {
+
+    /** `--llm real` (FR-A06, T2.7): provider, model, spend cap and illustrative prices (NFR-COST-02/03). */
+    public record RealLlm(String provider, String model, double budgetUsd, double priceInPerMTok, double priceOutPerMTok) {
+        public static final RealLlm DEFAULT = new RealLlm("anthropic", "claude-haiku-4-5-20251001", 2.00, 1.00, 5.00);
+    }
 
     private record Flag(String defaultValue, String help) {}
 
@@ -35,6 +40,11 @@ public record RunConfig(
         FLAGS.put("--url", new Flag("http://127.0.0.1:8080", "server base URL; the run resets it"));
         FLAGS.put("--out", new Flag("results", "output dir: runs.csv, events/<run-id>.jsonl, metadata.json"));
         FLAGS.put("--client-cache-size", new Flag("0", "GET cache entries, revalidated by ETag (0 = off, FR-A09)"));
+        FLAGS.put("--llm-provider", new Flag("anthropic", "--llm real: provider (only anthropic is built)"));
+        FLAGS.put("--llm-model", new Flag("claude-haiku-4-5-20251001", "--llm real: model id"));
+        FLAGS.put("--budget-usd", new Flag("2.00", "--llm real: spend cap; calls that could exceed it are refused"));
+        FLAGS.put("--price-in-per-mtok", new Flag("1.00", "--llm real: USD per million input tokens (illustrative)"));
+        FLAGS.put("--price-out-per-mtok", new Flag("5.00", "--llm real: USD per million output tokens (illustrative)"));
     }
 
     public static RunConfig parse(List<String> args) {
@@ -69,10 +79,22 @@ public record RunConfig(
         var model = new TokenModel(number(values, "--ttft-min-ms"), number(values, "--ttft-max-ms"),
                 number(values, "--tps-min"), number(values, "--tps-max"), number(values, "--rebase-ratio"),
                 TokenModel.DEFAULT.rebaseInstructionTokens());
+        LlmMode llm = LlmMode.fromFlag(values.get("--llm"));
+        var real = new RealLlm(values.get("--llm-provider"), values.get("--llm-model"), number(values, "--budget-usd"),
+                number(values, "--price-in-per-mtok"), number(values, "--price-out-per-mtok"));
+        if (llm == LlmMode.REAL) {
+            if (timeScale != 1.0) {
+                throw new IllegalArgumentException("--llm real runs in real time: use --time-scale 1");
+            }
+            if (!real.provider().equals("anthropic")) {
+                throw new IllegalArgumentException("--llm-provider: only anthropic is built, got " + real.provider());
+            }
+            new dev.agentguard.llm.Budget(real.budgetUsd(), real.priceInPerMTok(), real.priceOutPerMTok()); // validates
+        }
         return new RunConfig(strategy, positive(values, "--agents"), positive(values, "--records"),
                 positive(values, "--tasks-per-agent"), Long.parseLong(values.get("--seed")), timeScale, model,
-                LlmMode.fromFlag(values.get("--llm")), URI.create(values.get("--url")), Path.of(values.get("--out")),
-                nonNegative(values, "--client-cache-size"));
+                llm, URI.create(values.get("--url")), Path.of(values.get("--out")),
+                nonNegative(values, "--client-cache-size"), real);
     }
 
     public static String help() {
@@ -96,6 +118,9 @@ public record RunConfig(
         map.put("url", url.toString());
         map.put("out", out.toString());
         map.put("client_cache_size", clientCacheSize);
+        if (llm == LlmMode.REAL) {
+            map.put("real_llm", real);
+        }
         return map;
     }
 

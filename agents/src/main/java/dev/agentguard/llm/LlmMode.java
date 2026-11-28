@@ -1,6 +1,9 @@
 package dev.agentguard.llm;
 
-/** {@code --llm simulated|real}. Simulated is the default, so a default run makes no provider calls (NFR-COST-01). */
+/**
+ * {@code --llm simulated|real}. Simulated is the default, so a default run makes no provider calls
+ * (NFR-COST-01); {@code real} uses {@link LangChainLlm} under a {@link Budget} (T2.7).
+ */
 public enum LlmMode {
     SIMULATED("simulated"),
     REAL("real");
@@ -24,13 +27,5 @@ public enum LlmMode {
             }
         }
         throw new IllegalArgumentException("--llm must be simulated or real, got " + flag);
-    }
-
-    public LlmClient client(TokenModel model, double timeScale) {
-        return switch (this) {
-            case SIMULATED -> new SimulatedLlm(model, timeScale);
-            case REAL -> throw new UnsupportedOperationException(
-                    "--llm real needs LangChainLlm (FR-A06, COULD), which is not built");
-        };
     }
 }

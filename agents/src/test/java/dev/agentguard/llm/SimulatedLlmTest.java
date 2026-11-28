@@ -1,7 +1,6 @@
 package dev.agentguard.llm;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -160,13 +159,10 @@ class SimulatedLlmTest {
     }
 
     @Test
-    void simulatedIsTheDefaultAndRealIsNotBuilt() {
+    void simulatedIsTheDefault() {
         assertEquals(LlmMode.SIMULATED, LlmMode.DEFAULT);
         assertEquals(LlmMode.SIMULATED, LlmMode.fromFlag("simulated"));
         assertEquals(LlmMode.REAL, LlmMode.fromFlag("real"));
         assertThrows(IllegalArgumentException.class, () -> LlmMode.fromFlag("openai"));
-        assertInstanceOf(SimulatedLlm.class, LlmMode.DEFAULT.client(TokenModel.DEFAULT, 0.05));
-        var e = assertThrows(UnsupportedOperationException.class, () -> LlmMode.REAL.client(TokenModel.DEFAULT, 0.05));
-        assertTrue(e.getMessage().contains("FR-A06"));
     }
 }

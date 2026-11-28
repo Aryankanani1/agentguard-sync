@@ -43,6 +43,16 @@ class MainTest {
     }
 
     @Test
+    void calibrateHelpAndBadFlagsNeverReachTheProvider() {
+        assertEquals(0, main("calibrate", "--help"));
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("ANTHROPIC_API_KEY"));
+        assertEquals(2, main("calibrate", "--tasks", "0"));
+        assertEquals(2, main("calibrate", "--budget-usd", "0"));
+        assertEquals(2, main("calibrate", "--colour", "red"));
+        assertEquals(2, main("calibrate", "--tasks"));
+    }
+
+    @Test
     void anUnreachableServerFailsTheRunWithExit1() {
         assertEquals(1, main("run", "--strategy", "LWW", "--url", "http://127.0.0.1:9", "--out", "target/main-test"));
         assertTrue(err.toString(StandardCharsets.UTF_8).startsWith("run failed:"), err.toString());

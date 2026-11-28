@@ -376,3 +376,20 @@ Template:
   4. **The fresh-clone check reused the existing Cargo build directory** (`CARGO_TARGET_DIR`), because the disk had 3.5 GiB free. The clone's own sources were compiled; only already-built dependency crates were reused. Maven and the scripts ran from the clone.
   5. **NFR-LEARN-01..04 stay deferred (ADR-018).** `make learning-audit` reports FAIL for the tasks ticked without gates, as ADR-018 says it will; the list is in `evidence/T3.6.md`.
 - Evidence: `evidence/T3.6.md`.
+
+## ADR-040 — Real-LLM mode and calibration details (T2.7)
+- Date / Status: 2026-11-28 / Accepted (owner: model, key handling, cap; the rest decided from the docs)
+- Decision:
+  1. **Owner's choices:** Claude Haiku 4.5 (`claude-haiku-4-5-20251001`) through LangChain4j's Anthropic module. The key goes in `ANTHROPIC_API_KEY`, which the owner puts in the git-ignored `.env` (`bench/calibrate.sh` loads it into the Java process only; nothing prints it). The cap is **$2.00**.
+  2. **Version pin (`DESIGN.md §9.5`):** `dev.langchain4j:langchain4j-anthropic` **1.24.1**, the Maven Central release on 2026-11-28. It brings Jackson 2 next to our Jackson 3 (different packages); both use `jackson-annotations` 2.23.
+  3. **Budget guard (NFR-COST-02):**
+     - Before each call the worst case is reserved: input estimated at chars / 2, an over-estimate, plus the 1,024-token output limit. A call that could cross the cap is refused before anything is sent.
+     - Afterwards the provider's real token counts are charged. A failed call keeps its whole reservation, since we may have been billed.
+     - Money is counted in integer nano-dollars.
+  4. **Prices (NFR-COST-03):** `--price-in-per-mtok` / `--price-out-per-mtok`, default $1.00 / $5.00 for Haiku 4.5. They are labelled illustrative in the help and in the output; the owner should check them against the provider's current price list.
+  5. **Real time only:** `--llm real` requires `--time-scale 1`. It uses temperature 0 and no seeding, so a real model's draws are not reproducible the way the simulator's are.
+  6. **Calibration measures two revision styles,** because the ratio depends on what the rebase asks for:
+     - (a) the whole revised text, which is what S5 stores and what `LangChainLlm.rebase` does;
+     - (b) only the changed sentences, the cheapest possible revision.
+     No server is needed. Each task (roles round-robin, seeded) forces a conflict on the last field of its read set.
+- Evidence: `evidence/T2.7.md`.

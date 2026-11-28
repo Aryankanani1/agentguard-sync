@@ -53,6 +53,10 @@ bench-quick:
 bench:
 	bash bench/run_matrix.sh full
 
+# Real-LLM calibration of the rebase/full token ratio (T2.7); needs ANTHROPIC_API_KEY or .env; costs money (cap $2).
+calibrate:
+	bash bench/calibrate.sh
+
 # Charts (PNG + SVG) and SUMMARY.md from results/runs.csv only (T3.3).
 plots:
 	python3 bench/plot.py results

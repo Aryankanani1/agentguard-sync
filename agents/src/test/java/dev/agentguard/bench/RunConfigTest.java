@@ -56,11 +56,28 @@ class RunConfigTest {
     }
 
     @Test
+    void realLlmFlagsHaveCheapSafeDefaultsAndNeedRealTime() {
+        RunConfig c = RunConfig.parse(List.of("--strategy", "OCC_FIELD_REBASE", "--llm", "real", "--time-scale", "1"));
+        assertEquals(LlmMode.REAL, c.llm());
+        assertEquals("claude-haiku-4-5-20251001", c.real().model());
+        assertEquals(2.00, c.real().budgetUsd());
+        assertEquals(1.00, c.real().priceInPerMTok());
+        assertEquals(5.00, c.real().priceOutPerMTok());
+        assertThrows(IllegalArgumentException.class,
+                () -> RunConfig.parse(List.of("--strategy", "LWW", "--llm", "real")), "a real model runs in real time");
+        assertThrows(IllegalArgumentException.class, () -> RunConfig.parse(
+                List.of("--strategy", "LWW", "--llm", "real", "--time-scale", "1", "--llm-provider", "openai")));
+        assertThrows(IllegalArgumentException.class, () -> RunConfig.parse(
+                List.of("--strategy", "LWW", "--llm", "real", "--time-scale", "1", "--budget-usd", "0")));
+    }
+
+    @Test
     void helpListsEveryFlagWithItsDefault() {
         String help = RunConfig.help();
         for (String flag : List.of("--strategy", "--agents", "--records", "--tasks-per-agent", "--seed", "--time-scale",
                 "--ttft-min-ms", "--ttft-max-ms", "--tps-min", "--tps-max", "--rebase-ratio", "--llm", "--url", "--out",
-                "--client-cache-size")) {
+                "--client-cache-size", "--llm-provider", "--llm-model", "--budget-usd", "--price-in-per-mtok",
+                "--price-out-per-mtok")) {
             assertTrue(help.contains(flag), flag);
         }
         assertTrue(help.contains("(default: 0.05)"), help);

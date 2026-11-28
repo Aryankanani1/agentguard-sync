@@ -5,6 +5,11 @@ import dev.agentguard.client.Backoff;
 import dev.agentguard.client.Json;
 import dev.agentguard.client.dto.RecordView;
 import dev.agentguard.client.dto.StatsResponse;
+import dev.agentguard.llm.Budget;
+import dev.agentguard.llm.LangChainLlm;
+import dev.agentguard.llm.LlmClient;
+import dev.agentguard.llm.LlmMode;
+import dev.agentguard.llm.SimulatedLlm;
 import dev.agentguard.strategy.Event;
 import dev.agentguard.strategy.RetryPolicy;
 import dev.agentguard.strategy.Strategy;
@@ -50,6 +55,7 @@ public final class Runner {
         console.println("run " + runId + " " + Json.MAPPER.writeValueAsString(cfg.describe()));
 
         Path eventsFile = cfg.out().resolve("events").resolve(runId + ".jsonl");
+        var budget = new Budget(cfg.real().budgetUsd(), cfg.real().priceInPerMTok(), cfg.real().priceOutPerMTok());
         var results = new ConcurrentLinkedQueue<TaskResult>();
         ApiClient client;
         List<SeedData.Customer> customers;
@@ -64,7 +70,7 @@ public final class Runner {
             client.reset();
             customers = SeedData.create(client, cfg.seed(), cfg.records());
             Strategy strategy = Strategy.create(cfg.strategy());
-            var ctx = new TaskContext(client, cfg.llm().client(cfg.model(), cfg.timeScale()), cfg.seed(),
+            var ctx = new TaskContext(client, llm(cfg, budget), cfg.seed(),
                     cfg.agents(), cfg.timeScale(), RetryPolicy.DEFAULT, events, runStartNs);
             var futures = new ArrayList<Future<?>>();
             try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
@@ -105,12 +111,23 @@ public final class Runner {
                 metrics.tokensTotal(), metrics.makespanS(), pass(invariants.i1()), pass(invariants.i2()),
                 pass(invariants.i3()), pass(invariants.i4()),
                 invariants.details().isEmpty() ? "" : " (" + invariants.details() + ")");
+        if (cfg.llm() == LlmMode.REAL) {
+            console.printf("llm spend: $%.4f of $%.2f (illustrative prices)%n", budget.spentUsd(), budget.capUsd());
+        }
         if (cfg.clientCacheSize() > 0) {
             console.printf("client cache (%d entries): %d hits, %d misses%n", cfg.clientCacheSize(),
                     client.cacheHits(), client.cacheMisses());
         }
         console.println("wrote " + csv + " and " + eventsFile);
         return new Outcome(runId, metrics, invariants, csv, eventsFile);
+    }
+
+    /** The default simulated model, or a real one under the run's budget (`--llm real`). */
+    private static LlmClient llm(RunConfig cfg, Budget budget) {
+        return switch (cfg.llm()) {
+            case SIMULATED -> new SimulatedLlm(cfg.model(), cfg.timeScale());
+            case REAL -> LangChainLlm.anthropicFromEnvironment(System.getenv(), cfg.real().model(), budget);
+        };
     }
 
     /** S0's row for the same seed, agents, records, tasks and time scale in {@code runs.csv}, if any. */
