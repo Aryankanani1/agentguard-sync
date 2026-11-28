@@ -30,7 +30,7 @@ Rules (from `CLAUDE.md`):
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
 - [x] T3.1 Matrix runner + presets + metadata (done 2026-11-27 — `evidence/T3.1.md`)
 - [x] T3.2 Run full matrix (done 2026-11-28 — `evidence/T3.2.md`)
-- [ ] T3.3 Charts + summary table
+- [x] T3.3 Charts + summary table (done 2026-11-28 — `evidence/T3.3.md`)
 - [ ] T3.4 Hypotheses H1–H5 + CoAgent comparison
 - [ ] T3.5 README
 - [ ] T3.6 Final verification + claims audit
@@ -250,8 +250,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T3.2
 - **Build:** `bench/plot.py` reads only `results/runs.csv`; charts per FR-B06 with mean and min–max over seeds; `results/SUMMARY.md` table (strategy × agents × records → token ratio, speedup, p95, conflicts/task, invariants).
 - **Done when:**
-  - [ ] `make plots` regenerates 5 charts (PNG + SVG) and `SUMMARY.md` from CSV alone.
-  - [ ] Each chart opened and checked (axes labelled with units, legend, error bars).
+  - [x] `make plots` regenerates 5 charts (PNG + SVG) and `SUMMARY.md` from CSV alone.
+  - [x] Each chart opened and checked (axes labelled with units, legend, error bars).
 - **Evidence:** list of files; `SUMMARY.md` content; note confirming each chart was viewed.
 
 ### T3.4 — Hypotheses + CoAgent comparison

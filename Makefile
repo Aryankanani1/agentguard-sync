@@ -53,6 +53,10 @@ bench-quick:
 bench:
 	bash bench/run_matrix.sh full
 
+# Charts (PNG + SVG) and SUMMARY.md from results/runs.csv only (T3.3).
+plots:
+	python3 bench/plot.py results
+
 # Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
 crash-test:
 	bash scripts/crash_test.sh
@@ -79,7 +83,6 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-plots:            ; @echo "TODO T3.3"
 pg-up:            ; @echo "TODO T4.1"
 pg-down:          ; @echo "TODO T4.1"
 bench-pg:         ; @echo "TODO T4.1"
