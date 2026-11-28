@@ -13,6 +13,10 @@ path = "src/main.rs"
 name = "loadgen"
 path = "src/bin/loadgen/main.rs"
 
+[[bin]]
+name = "agentguard-router"
+path = "src/bin/router.rs"
+
 # Versions pinned at T1.1 (2026-11-25); exact versions live in Cargo.lock.
 [dependencies]
 arc-swap = "1.9.5"

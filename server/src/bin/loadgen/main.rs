@@ -181,7 +181,8 @@ async fn timed(client: &Client, cli: &Cli, run_id: &str) -> Result<(), Error> {
             .await?;
         incarnation = created.incarnation;
     }
-    let before = client.stats().await?;
+    // Optional: the router (T4.4) has no /stats; then CAS retries are reported as "na".
+    let before = client.stats().await.ok();
     let started = Instant::now();
     let deadline = started + Duration::from_secs(cli.duration_s);
     let mut tasks = Vec::new();
@@ -208,10 +209,13 @@ async fn timed(client: &Client, cli: &Cli, run_id: &str) -> Result<(), Error> {
         all.commit_us.extend(w.commit_us);
     }
     let secs = started.elapsed().as_secs_f64();
-    let after = client.stats().await?;
-    let cas_retries = after
-        .cas_retries_total
-        .saturating_sub(before.cas_retries_total);
+    let cas_retries = match (before, client.stats().await.ok()) {
+        (Some(b), Some(a)) => a
+            .cas_retries_total
+            .saturating_sub(b.cas_retries_total)
+            .to_string(),
+        _ => "na".to_string(),
+    };
 
     // No lost updates: the counters must add up to the acknowledged increments.
     let mut lost = 0i64;

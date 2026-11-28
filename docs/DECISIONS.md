@@ -342,3 +342,16 @@ Template:
   5. **Java:** a 429 still there after the `Backoff` retries (ADR-029) becomes `RateLimitedException(retryAfterMs)`, a subclass of `ApiException` (no longer `final`). `StatsResponse` gained `rateLimitedTotal`.
   6. **Module size:** `api.rs` had reached 396 lines, so `ApiError` and `AppJson` moved unchanged to `api/error.rs` (re-exported under the same paths) before the limiter was added.
 - Evidence: `evidence/T4.3.md`.
+
+## ADR-037 — Router details settled while building T4.4
+- Date / Status: 2026-11-28 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **503 vs 502:**
+     - **503 `node_unavailable`** (retryable, ADR-022) when the request was certainly not sent: the owner is marked down, or the connection was refused.
+     - **502 `upstream_error`** (new in `DESIGN.md §3.7`) when forwarding failed after sending (timeout, reset, broken body). The node may already have applied it, and a blind retry of an append could apply it twice.
+     - Both failures count toward marking the node down (passive health).
+  2. **Pass-through headers:** request `content-type`, `if-none-match`; response `content-type` (added to `§16.4`'s `etag` and `retry-after`, so JSON clients see JSON). The router buffers bodies up to 256 KiB (413 JSON above) and answers 400 if `POST /records` has no string `id`. Unknown routes → 404 JSON. The router has no `/stats`, so `loadgen` reports CAS retries as `na` through it.
+  3. **Health:** nodes start healthy. The active check is `GET /health` with a 200 ms timeout every `--health-interval-ms`; down after 3 consecutive failures, up after 2 successes. Counters are `Relaxed` atomics.
+  4. **Ports:** `scripts/cluster.sh` keeps the `§16.4` defaults (router 8080, nodes 8081–8083) and accepts `ROUTER_PORT` / `NODE_PORT_BASE`. On this machine 8081 is taken by an Expo/Metro dev server, so the demo used 18080–18083. It also has `start-node N` / `kill-node N` (kill -9) for the failure demo.
+  5. **Tests run real nodes:** each test node gets its own runtime on its own thread, so killing it drops every connection, as a process exit does. Aborting an `axum::serve` task would leave keep-alive connections answering.
+- Evidence: `evidence/T4.4.md`.

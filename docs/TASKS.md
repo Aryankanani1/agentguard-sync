@@ -38,7 +38,7 @@ Rules (from `CLAUDE.md`):
 - [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
 - [x] T4.2 Conditional GET + version-validated client cache (done 2026-11-28 — `evidence/T4.2.md`)
 - [x] T4.3 Token-bucket rate limiter (done 2026-11-28 — `evidence/T4.3.md`)
-- [ ] T4.4 Consistent-hash router + health checks + load-balancing lab
+- [x] T4.4 Consistent-hash router + health checks + load-balancing lab (done 2026-11-28 — `evidence/T4.4.md`)
 - [ ] T4.5 High-level design document (`docs/HLD.md`)
 
 ---
@@ -333,11 +333,11 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
 - **Depends on:** T1.7, T1.9
 - **Build:** per `DESIGN.md §16.4` — `ring.rs`, `router.rs`, `src/bin/router.rs`, `scripts/cluster.sh`, `make cluster-up` / `cluster-down`. S35 = ring + forwarding + cluster script; S36 = health checks, policies, stats, demos, overhead.
 - **Done when:**
-  - [ ] Ring tests: fixed test vectors (same key → same owner across restarts); 10,000 keys: moved fraction when a 4th node joins 3 is 15–35% for the ring and ≥ 60% for `hash % N`; max/mean node load reported (target ≤ 1.3 at 128 vnodes).
-  - [ ] Forwarding test: create, get and commit through the router land on the owner node (checked by asking the nodes directly).
-  - [ ] Failure demo: kill one node → its keys get 503 `node_unavailable` within 2 s while other keys keep working; restart it → WAL replay → its keys are served again (transcript).
-  - [ ] Round-robin negative control: a scripted create/get/commit sequence fails through `--policy round-robin` (404 or diverging versions) and passes through `hash` (test asserts both).
-  - [ ] Overhead: loadgen rmw via the router vs direct at concurrency 1/16/64; added p99 reported (NFR-PERF-07: ≤ 1 ms at 16).
+  - [x] Ring tests: fixed test vectors (same key → same owner across restarts); 10,000 keys: moved fraction when a 4th node joins 3 is 15–35% for the ring and ≥ 60% for `hash % N`; max/mean node load reported (target ≤ 1.3 at 128 vnodes).
+  - [x] Forwarding test: create, get and commit through the router land on the owner node (checked by asking the nodes directly).
+  - [x] Failure demo: kill one node → its keys get 503 `node_unavailable` within 2 s while other keys keep working; restart it → WAL replay → its keys are served again (transcript).
+  - [x] Round-robin negative control: a scripted create/get/commit sequence fails through `--policy round-robin` (404 or diverging versions) and passes through `hash` (test asserts both).
+  - [x] Overhead: loadgen rmw via the router vs direct at concurrency 1/16/64; added p99 reported (NFR-PERF-07: ≤ 1 ms at 16).
 - **Evidence:** test output; failure-demo transcript; ring measurements; overhead table.
 
 ### T4.5 — High-level design document

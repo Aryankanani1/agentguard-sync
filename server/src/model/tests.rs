@@ -112,6 +112,7 @@ fn error_codes_match_design_section_3_7() {
         (ErrorCode::LeaseInvalid, "lease_invalid"),
         (ErrorCode::RateLimited, "rate_limited"),
         (ErrorCode::NodeUnavailable, "node_unavailable"),
+        (ErrorCode::UpstreamError, "upstream_error"),
         (ErrorCode::StorageUnavailable, "storage_unavailable"),
     ];
     for (code, text) in codes {

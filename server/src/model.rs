@@ -314,6 +314,8 @@ pub enum ErrorCode {
     RateLimited,
     NodeUnavailable,
     StorageUnavailable,
+    /// Router only: forwarding failed after the request may have reached the node (ADR-037).
+    UpstreamError,
 }
 
 /// A key that is present maps to `Some`, even when its value is `null`.

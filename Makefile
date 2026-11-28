@@ -64,6 +64,13 @@ pg-up:
 pg-down:
 	bash scripts/pg.sh down
 
+# 3 nodes (8081-8083, own WAL in data/node-N) behind agentguard-router on 8080 (T4.4).
+cluster-up:
+	bash scripts/cluster.sh up
+
+cluster-down:
+	bash scripts/cluster.sh down
+
 # Postgres modes vs AgentGuard fsync/async, concurrency {1,16,64} x records {1,64} -> results/pg/ (T4.1).
 bench-pg:
 	bash bench/pg/compare.sh
@@ -94,5 +101,3 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-cluster-up:       ; @echo "TODO T4.4"
-cluster-down:     ; @echo "TODO T4.4"
