@@ -14,6 +14,8 @@ import dev.agentguard.client.dto.LeaseResponse;
 import dev.agentguard.client.dto.LockedResponse;
 import dev.agentguard.client.dto.Op;
 import java.net.URI;
+import java.net.http.HttpClient;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
@@ -29,7 +31,7 @@ class ApiClientTest {
     @BeforeEach
     void start() throws Exception {
         stub = new StubServer();
-        client = new ApiClient(stub.uri(), Json.STRICT);
+        client = new ApiClient(stub.uri(), Json.STRICT, Backoff.NONE);
     }
 
     @AfterEach
@@ -160,5 +162,77 @@ class ApiClientTest {
         URI gone = stub.uri();
         stub.close();
         assertFalse(new ApiClient(gone).health());
+    }
+
+    private static final String STATS = """
+            { "commits_total": { "unchecked": 0, "record": 0, "field": 0, "lease": 0 },
+              "conflicts_total": { "record": 0, "field": 0 }, "cas_retries_total": 0, "stale_commits_total": 0,
+              "leases": { "granted": 0, "denied": 0, "expired": 0 }, "records": 0, "wal_bytes": 0 }
+            """;
+    private static final String UNAVAILABLE = "{ \"error\": \"storage_unavailable\", \"message\": \"x\" }";
+
+    /** A client that records its backoff sleeps instead of sleeping. */
+    private ApiClient backingOff(Backoff backoff, List<Long> sleeps) {
+        return new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, backoff, sleeps::add);
+    }
+
+    @Test
+    void retries503WithCappedExponentialFullJitterThenSucceeds() throws Exception {
+        stub.then(503, UNAVAILABLE, Map.of());
+        stub.then(503, UNAVAILABLE, Map.of());
+        stub.reply(200, STATS);
+        var sleeps = new ArrayList<Long>();
+        assertEquals(0, backingOff(new Backoff(5, 25, 1000, 1), sleeps).stats().records());
+        assertEquals(3, stub.requests());
+        assertEquals(2, sleeps.size());
+        assertTrue(sleeps.get(0) >= 0 && sleeps.get(0) <= 25, sleeps.toString());
+        assertTrue(sleeps.get(1) >= 0 && sleeps.get(1) <= 50, sleeps.toString());
+    }
+
+    @Test
+    void honoursRetryAfterFromTheBodyAndTheHeader() throws Exception {
+        stub.then(429, "{ \"error\": \"rate_limited\", \"message\": \"slow down\", \"retry_after_ms\": 40 }", Map.of("Retry-After", "1"));
+        stub.then(503, "{ \"error\": \"node_unavailable\", \"message\": \"down\" }", Map.of("Retry-After", "2"));
+        stub.reply(200, STATS);
+        var sleeps = new ArrayList<Long>();
+        backingOff(new Backoff(5, 25, 1000, 1), sleeps).stats();
+        assertTrue(sleeps.get(0) >= 40 && sleeps.get(0) <= 40 + 25, "body retry_after_ms wins over the rounded header: " + sleeps);
+        assertTrue(sleeps.get(1) >= 2000, "header seconds when the body has none: " + sleeps);
+    }
+
+    @Test
+    void givesUpAfterMaxRetriesWithTheLastError() {
+        stub.reply(503, UNAVAILABLE);
+        var sleeps = new ArrayList<Long>();
+        var e = assertThrows(ApiException.class, () -> backingOff(new Backoff(5, 25, 100, 1), sleeps).stats());
+        assertEquals(503, e.status());
+        assertEquals("storage_unavailable", e.code());
+        assertEquals(6, stub.requests(), "1 try + 5 retries");
+        for (int i = 0; i < sleeps.size(); i++) {
+            assertTrue(sleeps.get(i) <= Math.min(100, 25L << i), "retry " + i + ": " + sleeps);
+        }
+        assertEquals(5, sleeps.size());
+    }
+
+    @Test
+    void conflictsAndLocksAreNotRetried() throws Exception {
+        stub.reply(409, """
+                { "committed": false, "error": "version_conflict", "record_version": 9, "incarnation": 3, "conflicts": [] }
+                """);
+        var sleeps = new ArrayList<Long>();
+        assertInstanceOf(ConflictResponse.class, backingOff(Backoff.DEFAULT, sleeps).commit("cust-1", commit()));
+        assertEquals(1, stub.requests());
+        assertTrue(sleeps.isEmpty());
+    }
+
+    @Test
+    void backoffDelaysAreFullJitterBelowTheCapAndSeeded() {
+        var backoff = new Backoff(5, 25, 1000, 1);
+        assertEquals(0, backoff.delayMs(3, 0, 0.0));
+        assertEquals(199, backoff.delayMs(3, 0, 0.999), "U(0, 25 x 2^3)");
+        assertEquals(999, backoff.delayMs(9, 0, 0.999), "capped at 1000");
+        assertEquals(1500, backoff.delayMs(0, 1500, 0.5), "never less than Retry-After");
+        assertEquals(backoff.unit(7), backoff.unit(7));
+        assertTrue(backoff.unit(7) >= 0 && backoff.unit(7) < 1);
     }
 }

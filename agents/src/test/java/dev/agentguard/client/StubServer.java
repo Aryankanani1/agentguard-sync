@@ -6,17 +6,25 @@ import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
-/** A one-route HTTP server for unit tests: answers every request with a canned reply and keeps the last request. */
+/**
+ * A one-route HTTP server for unit tests: answers with the queued replies in order, then with the
+ * default reply; keeps the last request and counts them.
+ */
 final class StubServer implements AutoCloseable {
 
     record Seen(String method, String pathAndQuery, String contentType, String body) {}
 
-    private record Reply(int status, String body) {}
+    private record Reply(int status, String body, Map<String, String> headers) {}
 
     private final HttpServer server;
-    private final AtomicReference<Reply> reply = new AtomicReference<>(new Reply(200, ""));
+    private final AtomicReference<Reply> reply = new AtomicReference<>(new Reply(200, "", Map.of()));
+    private final ConcurrentLinkedQueue<Reply> queued = new ConcurrentLinkedQueue<>();
+    private final AtomicInteger requests = new AtomicInteger();
     private final AtomicReference<Seen> seen = new AtomicReference<>();
 
     StubServer() throws IOException {
@@ -25,7 +33,10 @@ final class StubServer implements AutoCloseable {
             String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             seen.set(new Seen(exchange.getRequestMethod(), exchange.getRequestURI().toString(),
                     exchange.getRequestHeaders().getFirst("Content-Type"), body));
-            Reply r = reply.get();
+            requests.incrementAndGet();
+            Reply next = queued.poll();
+            Reply r = next != null ? next : reply.get();
+            r.headers().forEach((k, v) -> exchange.getResponseHeaders().set(k, v));
             byte[] out = r.body().getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().set("Content-Type", "application/json");
             exchange.sendResponseHeaders(r.status(), out.length == 0 ? -1 : out.length);
@@ -41,7 +52,16 @@ final class StubServer implements AutoCloseable {
     }
 
     void reply(int status, String body) {
-        reply.set(new Reply(status, body));
+        reply.set(new Reply(status, body, Map.of()));
+    }
+
+    /** Queue one reply, answered before the default one. */
+    void then(int status, String body, Map<String, String> headers) {
+        queued.add(new Reply(status, body, headers));
+    }
+
+    int requests() {
+        return requests.get();
     }
 
     Seen last() {

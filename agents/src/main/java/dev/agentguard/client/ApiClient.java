@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.concurrent.atomic.AtomicLong;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -32,37 +33,51 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <p>Expected outcomes are values: a 409 {@code version_conflict} is a {@link ConflictResponse}
  * and a 423 {@code locked} is a {@link LockedResponse}. Any other non-success status throws
- * {@link ApiException}. Backing off on 429/503 is the caller's job (ADR-022, T2.4).
+ * {@link ApiException}, after 429 and 503 have been retried per {@link Backoff} (ADR-022).
  * Record ids follow §3.2 ({@code [A-Za-z0-9_.:-]}), so they go into the path as they are.
  */
-public final class ApiClient {
+public final class ApiClient implements RecordApi {
 
     public static final URI DEFAULT_BASE = URI.create("http://127.0.0.1:8080");
 
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
+    /** How a backoff wait happens; tests record the waits instead. */
+    interface Sleeper {
+        void sleep(long ms) throws InterruptedException;
+    }
+
     private final HttpClient http;
     private final String base;
     private final JsonMapper json;
+    private final Backoff backoff;
+    private final Sleeper sleeper;
+    private final AtomicLong draws = new AtomicLong();
 
     public ApiClient(URI base) {
         this(base, Json.MAPPER);
     }
 
     public ApiClient(URI base, JsonMapper json) {
+        this(base, json, Backoff.DEFAULT);
+    }
+
+    public ApiClient(URI base, JsonMapper json, Backoff backoff) {
         this(HttpClient.newBuilder()
                         // The server speaks HTTP/1.1; this skips the h2c upgrade attempt.
                         .version(HttpClient.Version.HTTP_1_1)
                         .connectTimeout(CONNECT_TIMEOUT)
                         .build(),
-                base, json);
+                base, json, backoff, Thread::sleep);
     }
 
-    public ApiClient(HttpClient http, URI base, JsonMapper json) {
+    ApiClient(HttpClient http, URI base, JsonMapper json, Backoff backoff, Sleeper sleeper) {
         this.http = http;
         this.base = base.toString().replaceAll("/+$", "");
         this.json = json;
+        this.backoff = backoff;
+        this.sleeper = sleeper;
     }
 
     /** {@code GET /health}: true on 200, false when nothing answers. */
@@ -86,6 +101,7 @@ public final class ApiClient {
     }
 
     /** {@code GET /records/{id}?fields=a,b&log_tail=n}; an empty list means all fields, {@code null} the default tail. */
+    @Override
     public RecordView get(String id, List<String> fields, Integer logTail) throws IOException, InterruptedException {
         var query = new StringJoiner("&", "?", "").setEmptyValue("");
         if (!fields.isEmpty()) {
@@ -98,6 +114,7 @@ public final class ApiClient {
     }
 
     /** {@code POST /records/{id}/commit} → committed (200) or a version conflict (409). */
+    @Override
     public CommitOutcome commit(String id, CommitRequest request) throws IOException, InterruptedException {
         var response = send("POST", "/records/" + id + "/commit", request);
         if (response.statusCode() == 200) {
@@ -110,6 +127,7 @@ public final class ApiClient {
     }
 
     /** {@code POST /records/{id}/lease} → granted (200) or held by another agent (423 {@code locked}). */
+    @Override
     public LeaseOutcome acquireLease(String id, String agentId, long ttlMs) throws IOException, InterruptedException {
         var response = send("POST", "/records/" + id + "/lease", new LeaseRequest(agentId, ttlMs));
         if (response.statusCode() == 200) {
@@ -122,6 +140,7 @@ public final class ApiClient {
     }
 
     /** {@code DELETE /records/{id}/lease/{leaseId}}: true if released, false if unknown or already expired (404). */
+    @Override
     public boolean releaseLease(String id, String leaseId) throws IOException, InterruptedException {
         var response = send("DELETE", "/records/" + id + "/lease/" + leaseId, null);
         return switch (response.statusCode()) {
@@ -153,7 +172,34 @@ public final class ApiClient {
             request.header("Content-Type", "application/json")
                     .method(method, HttpRequest.BodyPublishers.ofByteArray(json.writeValueAsBytes(body)));
         }
-        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
+        HttpRequest built = request.build();
+        for (int retry = 0; ; retry++) {
+            HttpResponse<String> response = http.send(built, HttpResponse.BodyHandlers.ofString());
+            int status = response.statusCode();
+            if ((status != 429 && status != 503) || retry >= backoff.maxRetries()) {
+                return response;
+            }
+            sleeper.sleep(backoff.delayMs(retry, retryAfterMs(response), backoff.unit(draws.getAndIncrement())));
+        }
+    }
+
+    /** {@code retry_after_ms} from a 429 body, else the {@code Retry-After} header (seconds), else 0. */
+    private long retryAfterMs(HttpResponse<String> response) {
+        try {
+            JsonNode ms = json.readTree(response.body()).get("retry_after_ms");
+            if (ms != null && ms.isIntegralNumber()) {
+                return ms.longValue();
+            }
+        } catch (JacksonException e) {
+            // not JSON: fall back to the header
+        }
+        return response.headers().firstValue("Retry-After").map(s -> {
+            try {
+                return Long.parseLong(s.trim()) * 1000;
+            } catch (NumberFormatException e) {
+                return 0L; // an HTTP-date: not sent by this server
+            }
+        }).orElse(0L);
     }
 
     private <T> T expect(HttpResponse<String> response, int status, Class<T> type) {

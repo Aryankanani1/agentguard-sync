@@ -79,6 +79,16 @@ class SimulatedLlmTest {
     }
 
     @Test
+    void aSecondRebaseIsPricedOnTheDocumentNotOnTheFirstRebase() throws Exception {
+        Completion full = llm().complete(key(1), PROMPT, 500, "Dear Ada, gold");
+        Completion first = llm().rebase(key(2), full, "d", "Dear Ada, platinum");
+        Completion second = llm().rebase(key(3), first, "d", "Dear Ada, silver");
+        assertEquals(150, second.outputTokens(), "0.3 x the 500-token document, not 0.3 x 150");
+        assertEquals(500 + 1 + 100, second.inputTokens());
+        assertEquals(2000, second.text().length());
+    }
+
+    @Test
     void s0TotalTokensAreIdenticalAcrossTwoRuns() throws Exception {
         assertEquals(s0Tokens(), s0Tokens());
     }

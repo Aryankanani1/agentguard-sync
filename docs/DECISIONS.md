@@ -254,3 +254,16 @@ Template:
   5. **Prompt and answer:** the prompt has one `- field: value` line per read-set field, in role order. The simulated answer (`PromptBuilder.answer`) is a template over exactly those values, so it changes when a value read changes and never otherwise (FR-A07).
   6. **GET field list:** an agent GETs the read set plus the scalars it writes (`Role.fieldsToFetch`), so each `set` can carry the version it was read at. It never GETs the `notes` log, because appends need no version.
 - Evidence: `evidence/T2.3.md`.
+
+## ADR-029 — Strategy and client-retry details settled while building T2.4
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **Fake-able API:** strategies call `client.RecordApi` (get, commit, acquire/release lease); `ApiClient` implements it, unit tests fake it.
+  2. **429/503 retries (ADR-022) live in `ApiClient`**, for every request: `Backoff(maxRetries 5, base 25 ms, cap 1 s)`. Retry `n` waits `max(retry_after, U(0, min(cap, base × 2^n)))`, where `retry_after` is the 429 body's `retry_after_ms`, else the `Retry-After` header in seconds. Draw `k` of a client is `SplittableRandom(seed + k)` (seeded, NFR-REP-01). This is real time, not scaled: it answers the real server. 409 and 423 are never retried there; they belong to the strategy.
+  3. **Retry pause (FR-C07):** before every S3–S5 retry, U(0, 10) simulated ms, seeded by `(seed, agent, task, "jitter", attempt)`, slept × time scale. Max 6 commits per task; then the task is `failed`, with its tokens counted.
+  4. **S0** retries like S4 if it ever gets a 409 (nothing else commits while it holds the gate, so it shouldn't). **S1** makes one attempt. **S2** polls a 423 until granted, with no cap: the TTL bounds how long a holder can block. Its release in `finally` never throws on a server or network error, because the lease then expires by its TTL. A task's time includes its wait for the S0 gate or the lease.
+  5. **S5** rebases only when every 409 entry has a value and none is `*` / `@incarnation`; otherwise that attempt re-reads and regenerates like S4. It always makes the rebase call (`§10`), even for a write-write conflict on a field the answer doesn't depend on. The diff is one `field: old -> new` line per entry.
+  6. **Rebase pricing (amends ADR-027 item 3):** a rebase is priced on the size of the document being revised, `tokens(previous.text())`, so a second rebase of a 500-token email is again 150 output tokens, not 0.3 × 150.
+  7. **Errors:** an `ApiException` (anything but 200/409/423 after retries) leaves `Strategy.run`; the runner (T2.5) decides what a run does with it.
+  8. **Event log line:** `{t_ms, agent, task, attempt, type, data}`, with `t_ms` = wall ms since the run started. Types: `task_start`, `serial_gate`, `lease_wait`, `get`, `llm` (kind, tokens, simulated latency), `commit` (mode, outcome, conflicting fields), `retry` (next: rebase|regenerate, jitter), `lease_release`, `task_end`.
+- Evidence: `evidence/T2.4.md`.

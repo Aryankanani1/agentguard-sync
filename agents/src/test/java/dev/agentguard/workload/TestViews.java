@@ -7,12 +7,12 @@ import dev.agentguard.client.dto.RecordView;
 import java.util.LinkedHashMap;
 
 /** Builds {@link RecordView}s for unit tests, as a GET would return them. */
-final class TestViews {
+public final class TestViews {
 
     private TestViews() {}
 
     /** A view of {@code customer} with every scalar at version {@code version}. */
-    static RecordView of(SeedData.Customer customer, long version) {
+    public static RecordView of(SeedData.Customer customer, long version) {
         var fields = new LinkedHashMap<String, FieldView>();
         customer.fields().forEach((name, init) -> {
             if (init.kind() == Kind.SCALAR) {
@@ -23,7 +23,7 @@ final class TestViews {
     }
 
     /** {@code view} with one scalar replaced (new value, version + 1). */
-    static RecordView with(RecordView view, String field, Object value) {
+    public static RecordView with(RecordView view, String field, Object value) {
         var fields = new LinkedHashMap<>(view.fields());
         FieldView old = fields.get(field);
         fields.put(field, new FieldView(Kind.SCALAR, Json.MAPPER.valueToTree(value), null, old.version() + 1, "other"));

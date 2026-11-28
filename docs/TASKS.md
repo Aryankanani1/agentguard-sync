@@ -23,7 +23,7 @@ Rules (from `CLAUDE.md`):
 - [x] T2.1 Maven project + ApiClient + contract tests (done 2026-11-27 — `evidence/T2.1.md`)
 - [x] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled) (done 2026-11-27 — `evidence/T2.2.md`)
 - [x] T2.3 Roles, task generator, prompts, ops builders, seed data (done 2026-11-27 — `evidence/T2.3.md`)
-- [ ] T2.4 Strategies S0–S5 + retry policy
+- [x] T2.4 Strategies S0–S5 + retry policy (done 2026-11-27 — `evidence/T2.4.md`)
 - [ ] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI
 - [ ] T2.6 Smoke run of all strategies
 - [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
@@ -190,7 +190,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.3
 - **Build:** sealed `Strategy` interface + six implementations per `DESIGN.md §10`; `RetryPolicy` (max 6 attempts, jitter 0–10 ms scaled).
 - **Done when:**
-  - [ ] Unit tests with a fake `ApiClient`: S3/S4 re-GET and full-regenerate on 409; S5 does **no** GET and **no** full regenerate on 409, only rebase, and resubmits with updated versions — except for a 409 with `*` or `@incarnation`, where it re-GETs and regenerates (ADR-021); `ApiClient` retries 429/503 with exponential backoff and full jitter, honouring `Retry-After` (ADR-022); S2 polls on 423 and always releases (also on exception); S1 never retries; always-409 fake → task fails after 6 attempts; S0 never runs two tasks at once (concurrency assertion).
+  - [x] Unit tests with a fake `ApiClient`: S3/S4 re-GET and full-regenerate on 409; S5 does **no** GET and **no** full regenerate on 409, only rebase, and resubmits with updated versions — except for a 409 with `*` or `@incarnation`, where it re-GETs and regenerates (ADR-021); `ApiClient` retries 429/503 with exponential backoff and full jitter, honouring `Retry-After` (ADR-022); S2 polls on 423 and always releases (also on exception); S1 never retries; always-409 fake → task fails after 6 attempts; S0 never runs two tasks at once (concurrency assertion).
 - **Evidence:** test output; one event-log excerpt per strategy from the fake runs.
 
 ### T2.5 — Runner, ledger, metrics, invariants, outputs, CLI

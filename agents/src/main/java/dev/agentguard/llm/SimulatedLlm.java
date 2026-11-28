@@ -8,8 +8,9 @@ import java.time.Duration;
  * frees the carrier thread. Time scale 0 does not sleep.
  *
  * <p>The text is the {@code answer} padded with filler to {@code 4 x tokens} characters, so its
- * size matches its token count. A rebase keeps the previous document's length: the revised
- * document is as long as the original, but only {@code rebaseOutputRatio} of it is generated.
+ * size matches its token count. A rebase revises the previous document: it is priced on that
+ * document's size ({@code tokens(previous.text())}, also after an earlier rebase), keeps its length,
+ * and generates only {@code rebaseOutputRatio} of it.
  */
 public final class SimulatedLlm implements LlmClient {
 
@@ -37,11 +38,11 @@ public final class SimulatedLlm implements LlmClient {
     @Override
     public Completion rebase(CallKey key, Completion previous, String diff, String answer)
             throws InterruptedException {
-        int outputTokens = model.rebaseOutputTokens(previous.outputTokens());
+        int document = TokenModel.tokens(previous.text());
+        int outputTokens = model.rebaseOutputTokens(document);
         double latency = model.latencyMs(key.rng(CallKind.REBASE), outputTokens);
         sleep(latency);
-        return new Completion(pad(answer, previous.outputTokens()),
-                model.rebaseInputTokens(previous.outputTokens(), diff), outputTokens, latency);
+        return new Completion(pad(answer, document), model.rebaseInputTokens(document, diff), outputTokens, latency);
     }
 
     private void sleep(double latencyMs) throws InterruptedException {
