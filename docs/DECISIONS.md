@@ -243,3 +243,14 @@ Template:
   4. **Time scale:** `latency × time_scale` is slept with `Thread.sleep(Duration)` (nanosecond resolution, frees the carrier thread on a virtual thread); `time_scale = 0` does not sleep (unit tests, dry runs). `Completion.latencyMs` is the simulated, unscaled latency.
   5. **`--llm real`:** `LlmMode.DEFAULT = SIMULATED`; `REAL` throws `UnsupportedOperationException` naming FR-A06 until `LangChainLlm` exists. The `llm` package has no network code, and `pom.xml` has no provider dependency (NFR-COST-01).
 - Evidence: `evidence/T2.2.md`.
+
+## ADR-028 — Workload details settled while building T2.3
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision (`§9.1–9.2` fix the roles, sets and draws; these are the parts they leave open):
+  1. **Task order and seeds:** each task draws from `hash64(seed, agent_index, task_index)`: record, then output tokens (`round(base × U(0.8, 1.2))`), then the billing delta (drawn for every role so the draw order is fixed, but kept only for billing; 0 otherwise). `TaskGenerator.all` lists tasks in round order (task 0 of every agent, then task 1, …). An agent's tasks don't depend on the number of agents.
+  2. **Agent ids** are `<role>-<agent index>` (`email-0`, `billing-1`, …, `email-5`), unique per run.
+  3. **Seed data:** `cust-1` … `cust-N` from `hash64("customer", seed, index)`. Made-up names (8 × 8 first/last), `example.com` emails, phones in the fictional `+1-555-01xx` range. Balance U[0, 100,000) cents and lifetime value U[0, 60,000) cents, tier from the tier rule, an empty draft and an empty `notes` log. The same seed gives every strategy the same data.
+  4. **Decisions each role makes from what it read:** billing sets `balance + delta` and `lifetime_value + |delta|`. The tier rule: lifetime value < 10,000 bronze, < 25,000 silver, < 50,000 gold, else platinum, one level lower while the balance is negative. Enrichment sets `slug(name)+<agent>-<task>@example.com` and a phone derived from `hash64(phone read, agent, task)`. Email sets the generated draft and appends `"<agent>/<task>: email drafted (tier=…)"`. Notes appends the generated note. Every appended item names its task, so it is unique (I2).
+  5. **Prompt and answer:** the prompt has one `- field: value` line per read-set field, in role order. The simulated answer (`PromptBuilder.answer`) is a template over exactly those values, so it changes when a value read changes and never otherwise (FR-A07).
+  6. **GET field list:** an agent GETs the read set plus the scalars it writes (`Role.fieldsToFetch`), so each `set` can carry the version it was read at. It never GETs the `notes` log, because appends need no version.
+- Evidence: `evidence/T2.3.md`.

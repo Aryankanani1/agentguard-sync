@@ -22,7 +22,7 @@ Rules (from `CLAUDE.md`):
 - **Part 2 — Java agents** (S17–S25)
 - [x] T2.1 Maven project + ApiClient + contract tests (done 2026-11-27 — `evidence/T2.1.md`)
 - [x] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled) (done 2026-11-27 — `evidence/T2.2.md`)
-- [ ] T2.3 Roles, task generator, prompts, ops builders, seed data
+- [x] T2.3 Roles, task generator, prompts, ops builders, seed data (done 2026-11-27 — `evidence/T2.3.md`)
 - [ ] T2.4 Strategies S0–S5 + retry policy
 - [ ] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI
 - [ ] T2.6 Smoke run of all strategies
@@ -182,7 +182,7 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.2
 - **Build:** `Role` enum with read/write sets per `DESIGN.md §9.1`; `TaskGenerator` per §9.2; `PromptBuilder` (only read-set fields go in the prompt); `OpsBuilder` (ops from role + generated output + current values); `SeedData` (creates `--records` customers with deterministic initial values).
 - **Done when:**
-  - [ ] Tests: each role's ops touch only its write set; the prompt contains exactly its read-set fields; task list for a seed is identical across strategies; output text changes when a read value changes.
+  - [x] Tests: each role's ops touch only its write set; the prompt contains exactly its read-set fields; task list for a seed is identical across strategies; output text changes when a read value changes.
 - **Evidence:** test output; first 10 generated tasks for seed 1 with 8 agents.
 
 ### T2.4 — Strategies S0–S5 + retry policy
