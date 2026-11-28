@@ -282,7 +282,7 @@ sequenceDiagram
 | Durability | 200 is sent when | Lost on `kill -9` (measured, `evidence/T1.7.md`) |
 |---|---|---|
 | `none` | immediately, no log | everything |
-| `async` (default) | immediately; flushed every 10 ms | 22 acknowledged commits in one run (one flush interval ≈ 267 allowed) |
+| `async` (default) | immediately; flushed every 10 ms | the commits not yet written: 1 of 39,855 normally, 29–65 of ~20,000 under CPU overload; replay = exactly the log on disk (no fixed time bound, ADR-042) |
 | `fsync` | the line and all earlier lines of that record are fsynced | 0 acknowledged commits over 3 runs |
 
 - **Which node owns a record (cluster lab):** a stable 64-bit hash of the record id on a ring with 128 virtual points per node. The owner is the first point at or after the hash, and membership is static (`--nodes`).
@@ -299,7 +299,7 @@ sequenceDiagram
 
 | Failure | Expected behaviour | What the client sees | How observed |
 |---|---|---|---|
-| Node process killed (`kill -9`) | Memory lost; on restart, replay `commits.log` (gap rule), then start a new incarnation (ADR-021) | Connection errors until restart. `fsync`: every acknowledged commit present; `async`: ≤ one 10 ms flush interval lost. Every agent re-reads once (409 `@incarnation`) | `make crash-test`: fsync lost 0 of the acknowledged commits over 3 runs, async 22 (≤ 267); incarnations `[1, 2]` (`evidence/T1.7.md`) |
+| Node process killed (`kill -9`) | Memory lost; on restart, replay `commits.log` (gap rule), then start a new incarnation (ADR-021) | Connection errors until restart. `fsync`: every acknowledged commit present; `async`: the commits not yet written are lost (normally < 10 ms of them). Every agent re-reads once (409 `@incarnation`) | `make crash-test`: fsync lost 0 of the acknowledged commits over 3 runs; async recovered exactly the log on disk and lost only unwritten commits, also under CPU overload; incarnations `[1, 2]` (`evidence/T1.7.md`) |
 | Clean shutdown (SIGTERM) | Stop accepting, drain, flush, fsync | Connection refused afterwards; nothing lost | `sigterm: exit_code=0 committed=50 recovered=50` (`evidence/T1.7.md`) |
 | Power loss / OS crash | `fsync` mode uses `F_FULLFSYNC` on macOS, which flushes the drive cache too (`evidence/T1.9.md`); `async` can lose more than its interval | — | Not tested (`kill -9` keeps the OS page cache) |
 | Node down, cluster lab | Router marks it down (passively on a refused connection, actively after 3 failed health checks) | 503 `node_unavailable` + `Retry-After: 1` for its records; other records keep working; after restart its records are served again with their data (replay) | Demo: 503 51 ms after `kill -9`, other key 200, served again with `platinum` at version 2 after replay (`evidence/T4.4.md`); test: no copy on another node |

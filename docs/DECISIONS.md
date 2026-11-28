@@ -412,3 +412,8 @@ Template:
 - Date / Status: 2026-11-28 / Accepted (owner chose all three fixes from an external review)
 - Decision:
   1. **Token cost per committed task.** `token_cost_ratio` counts the tokens of failed tasks but not the work they never finished, so it flatters strategies that give up. A derived metric, `(tokens_total / tasks_committed)` over S0's for the same seed, agents and records, is computed by `bench/plot.py` and `bench/hypotheses.py` from `runs.csv` (columns unchanged, no rerun). It appears next to the plain ratio in `SUMMARY.md`, the README, `ANALYSIS.md` and `HLD.md`. On 1 record at 16 agents: S3 4.03 → 7.63, S4 2.81 → 3.62, S5 5.72 → 6.63. Every verdict is unchanged; H3 stays refuted on both measures.
+  2. **The `async` loss guarantee is worded by mechanism, not time.**
+     - The crash test used to allow `throughput × 10 ms + 16` lost commits, which assumes the writer thread runs on schedule. A reviewer saw it fail on a busy 2-core machine (225 lost vs 164 allowed; not reproduced here).
+     - The test now checks the mechanism: replay recovers **exactly** the commits in the log file at the kill (parsed before the restart), and the loss equals the acknowledged commits not in that file.
+     - It reports the time since the file last grew and the commits acknowledged after it, but asserts no timing bound. Under a 16-process CPU hog the losses (29, 54, 65) exceeded even "acknowledged after the last observed growth" (22, 42, 38): acknowledged lines can wait in the writer's 8 KiB in-process buffer.
+     - NFR-REL-02, `DESIGN.md §7` / `§15`, the README and `HLD.md` now say: "the commits not yet handed to the OS, normally less than one 10 ms flush interval, more if the writer thread runs late".

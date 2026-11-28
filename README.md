@@ -81,7 +81,7 @@ Check and write are one atomic step. Losing a compare-and-swap race is **not** a
 | `--durability` | 200 is sent | Lost on `kill -9` (`evidence/T1.7.md`) |
 |---|---|---|
 | `none` | at once, no log | everything |
-| `async` (default) | at once; the log is flushed every 10 ms | 22 acknowledged commits in one run (≤ one interval, 267 allowed) |
+| `async` (default) | at once; the log is flushed every 10 ms | the commits not yet written to the log: 1 of 39,855 in a normal run, 29–65 of ~20,000 with all cores busy; replay recovered exactly what was on disk every time (`evidence/T1.7.md`) |
 | `fsync` | after this line and every earlier line of the record are fsynced (group commit: 320 commits, 40 fsyncs) | 0 over 3 runs |
 
 On restart the node replays the log (1,000,001 lines in 3.1 s, `evidence/T1.7.md`) and starts a new incarnation. Versions from an older incarnation get 409 `@incarnation`, so no client builds on a version a crash erased.
@@ -209,7 +209,7 @@ make cluster-up        # 3 nodes + router (ROUTER_PORT / NODE_PORT_BASE to move 
   - Prompts contain only the read-set fields, which makes full regeneration cheap in tokens (ADR-032).
   - There is no pricing model: token cost counts input and output tokens equally.
 - **Synthetic workload:** CRM data with 5 fixed roles; one machine; one run per configuration and seed.
-- **`async` durability** can lose the last flush interval of commits.
+- **`async` durability** loses the commits not yet written to the log file at a crash: normally under one 10 ms flush interval, more if the writer thread runs late on an overloaded machine. There is no fixed time bound (ADR-042).
 - **The crash test uses `kill -9`,** which kills the process but not the OS. It proves the acknowledgement logic, not power-loss durability.
 - **Visibility before durability:** a GET can see a commit that a crash then erases before it is fsynced. Incarnations stop anyone building on it (ADR-021).
 - **No idempotency keys** (NG-12). The Java client retries only 429 and 503, which the server refuses before applying anything (ADR-022). The router reports an ambiguous forwarding failure as 502, not 503 (ADR-037). A commit whose response is lost may still have been applied.

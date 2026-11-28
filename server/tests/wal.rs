@@ -406,9 +406,45 @@ async fn read_counter(client: &reqwest::Client, port: u16, i: usize) -> (u64, u6
     )
 }
 
+/// What a crash run saw, per worker counter record `r{i}`.
+struct Crash {
+    /// Last value acknowledged with a 200.
+    acked: Vec<u64>,
+    /// Value of the last complete commit line in the log file right after the kill.
+    on_disk: Vec<u64>,
+    /// Value after the restart (replay).
+    recovered: Vec<u64>,
+    secs: f64,
+    /// Time from the last observed growth of the log file to the kill (1 ms polling).
+    last_growth_ms: f64,
+    /// Commits acknowledged after that last observed growth (client clock).
+    acked_after_last_growth: u64,
+}
+
+/// `r{i}`'s value in each complete commit line of `wal` (rv − 1: created at rv 1 with n = 0).
+fn values_on_disk(wal: &std::path::Path) -> Vec<u64> {
+    let mut v = vec![0; WORKERS];
+    for line in std::fs::read_to_string(wal).unwrap_or_default().lines() {
+        let Ok(j) = serde_json::from_str::<Json>(line) else {
+            continue;
+        }; // a torn last line
+        if j["t"] == "commit" {
+            if let Some(i) = j["rid"]
+                .as_str()
+                .and_then(|r| r.strip_prefix('r'))
+                .and_then(|i| i.parse::<usize>().ok())
+            {
+                v[i] = v[i].max(j["rv"].as_u64().unwrap() - 1);
+            }
+        }
+    }
+    v
+}
+
 /// 16 workers each increment their own record (GET → commit) until the server is
-/// killed with SIGKILL; then restart and compare with what was acknowledged.
-async fn crash_run(mode: &str, port: u16, load: Duration) -> (u64, u64, u64, u64, f64) {
+/// killed with SIGKILL; then restart and compare with what was acknowledged and with
+/// what the log file held at the kill.
+async fn crash_run(mode: &str, port: u16, load: Duration) -> Crash {
     let dir = temp_dir(&format!("crash-{mode}"));
     let wal = dir.join("commits.log");
     let args = ["--durability", mode, "--wal-path", wal.to_str().unwrap()];
@@ -420,10 +456,28 @@ async fn crash_run(mode: &str, port: u16, load: Duration) -> (u64, u64, u64, u64
     let inc = create_counters(&client, port).await;
     let acked: Vec<Arc<AtomicU64>> = (0..WORKERS).map(|_| Arc::new(AtomicU64::new(0))).collect();
     let started = Instant::now();
+    // Poll the log file's size: bytes the OS has, which survive SIGKILL (the server's
+    // BufWriter does not). Remember when it last grew.
+    let killed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let poller = {
+        let (wal, killed) = (wal.clone(), Arc::clone(&killed));
+        tokio::spawn(async move {
+            let (mut size, mut grew) = (0, Instant::now());
+            while !killed.load(Ordering::SeqCst) {
+                let now = std::fs::metadata(&wal).map(|m| m.len()).unwrap_or(0);
+                if now > size {
+                    (size, grew) = (now, Instant::now());
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            grew
+        })
+    };
     let mut tasks = Vec::new();
     for (i, acked_i) in acked.iter().enumerate() {
         let (client, acked_i) = (client.clone(), Arc::clone(acked_i));
         tasks.push(tokio::spawn(async move {
+            let mut ack_times = Vec::new();
             loop {
                 let Ok(resp) = client.get(format!("{}/records/r{i}", base(port))).send().await else { break };
                 let Ok(r) = resp.json::<Json>().await else { break };
@@ -431,70 +485,138 @@ async fn crash_run(mode: &str, port: u16, load: Duration) -> (u64, u64, u64, u64
                 let body = json!({ "agent_id": format!("w{i}"), "task_id": format!("w{i}/{n}"), "mode": "field", "incarnation": inc,
                     "ops": [{ "op": "set", "field": "n", "expected_version": v, "value": n + 1 }] });
                 match client.post(format!("{}/records/r{i}/commit", base(port))).json(&body).send().await {
-                    Ok(resp) if resp.status() == reqwest::StatusCode::OK => acked_i.store(n + 1, Ordering::SeqCst),
+                    Ok(resp) if resp.status() == reqwest::StatusCode::OK => {
+                        acked_i.store(n + 1, Ordering::SeqCst);
+                        ack_times.push(Instant::now());
+                    }
                     Ok(_) => {}
                     Err(_) => break,
                 }
             }
+            ack_times
         }));
     }
     tokio::time::sleep(load).await;
     server.kill().unwrap(); // SIGKILL: no flush, no shutdown hook
+    let kill_at = Instant::now();
     server.wait().unwrap();
+    killed.store(true, Ordering::SeqCst);
     let secs = started.elapsed().as_secs_f64();
+    let last_growth = poller.await.unwrap();
+    let mut acked_after_last_growth = 0;
     for t in tasks {
-        let _ = t.await;
+        let times = t.await.unwrap_or_default();
+        acked_after_last_growth += times.iter().filter(|&&at| at > last_growth).count() as u64;
     }
+    let on_disk = values_on_disk(&wal); // before the restart appends its start line
     let mut server = start(port, &args).await;
-    let (mut acked_total, mut recovered_total, mut missing, mut extra) = (0, 0, 0, 0);
-    for (i, acked_i) in acked.iter().enumerate() {
-        let a = acked_i.load(Ordering::SeqCst);
-        let (r, _, _) = read_counter(&client, port, i).await;
-        acked_total += a;
-        recovered_total += r;
-        missing += a.saturating_sub(r);
-        extra += r.saturating_sub(a);
-        if mode == "fsync" {
-            assert!(
-                r <= a + 1,
-                "r{i}: recovered {r} > acknowledged {a} + 1 in-flight"
-            );
-        }
+    let mut recovered = Vec::new();
+    for i in 0..WORKERS {
+        recovered.push(read_counter(&client, port, i).await.0);
     }
     server.kill().unwrap();
     server.wait().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
-    (acked_total, recovered_total, missing, extra, secs)
+    Crash {
+        acked: acked.iter().map(|a| a.load(Ordering::SeqCst)).collect(),
+        on_disk,
+        recovered,
+        secs,
+        last_growth_ms: kill_at.saturating_duration_since(last_growth).as_secs_f64() * 1000.0,
+        acked_after_last_growth,
+    }
+}
+
+impl Crash {
+    fn total(v: &[u64]) -> u64 {
+        v.iter().sum()
+    }
+    /// Acknowledged commits that the restarted server does not have.
+    fn lost_acked(&self) -> u64 {
+        self.acked
+            .iter()
+            .zip(&self.recovered)
+            .map(|(a, r)| a.saturating_sub(*r))
+            .sum()
+    }
+    /// Commits the restarted server has that never got a 200 (in flight at the kill).
+    fn durable_but_unacked(&self) -> u64 {
+        self.recovered
+            .iter()
+            .zip(&self.acked)
+            .map(|(r, a)| r.saturating_sub(*a))
+            .sum()
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
 async fn crash_fsync_loses_no_acknowledged_commit_3_runs() {
     for run in 1..=3 {
-        let (acked, recovered, missing, extra, secs) =
-            crash_run("fsync", 18300 + run, Duration::from_millis(1500)).await;
+        let c = crash_run("fsync", 18300 + run, Duration::from_millis(1500)).await;
+        let (acked, missing, extra) = (
+            Crash::total(&c.acked),
+            c.lost_acked(),
+            c.durable_but_unacked(),
+        );
         println!(
-            "EVIDENCE crash fsync run={run}: acked={acked} recovered={recovered} missing_acked={missing} durable_but_unacked={extra} load_s={secs:.2}"
+            "EVIDENCE crash fsync run={run}: acked={acked} recovered={} missing_acked={missing} durable_but_unacked={extra} load_s={:.2}",
+            Crash::total(&c.recovered),
+            c.secs
         );
         assert_eq!(missing, 0, "fsync lost acknowledged commits");
+        for i in 0..WORKERS {
+            assert!(
+                c.recovered[i] <= c.acked[i] + 1,
+                "r{i}: more than one commit in flight"
+            );
+        }
         assert!(acked > 0, "the load made no progress");
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore]
-async fn crash_async_loss_is_within_one_flush_interval() {
-    let (acked, recovered, missing, extra, secs) =
-        crash_run("async", 18310, Duration::from_millis(1500)).await;
-    let per_interval = (acked as f64 / secs * 0.010).ceil() as u64; // commits in one 10 ms flush interval
-    let allowed = per_interval + WORKERS as u64; // + one in-flight commit per worker
+/// `async` acknowledges before writing, so a crash loses the acknowledged commits that
+/// the writer had not yet handed to the OS: normally under one 10 ms flush interval, more
+/// if its thread was not scheduled in time (ADR-042). The test checks the mechanism, not
+/// a timing bound: replay recovers exactly the commits in the log file at the kill, and
+/// what is lost is exactly what was acknowledged but not in that file.
+async fn crash_async_loses_only_commits_not_yet_written() {
+    let c = crash_run("async", 18310, Duration::from_millis(1500)).await;
+    let not_written: u64 = c
+        .acked
+        .iter()
+        .zip(&c.on_disk)
+        .map(|(a, d)| a.saturating_sub(*d))
+        .sum();
     println!(
-        "EVIDENCE crash async: acked={acked} recovered={recovered} lost_acked={missing} durable_but_unacked={extra} load_s={secs:.2} commits_per_10ms={per_interval} allowed={allowed}"
+        "EVIDENCE crash async: acked={} on_disk={} recovered={} lost_acked={} acked_but_not_on_disk={not_written} durable_but_unacked={} load_s={:.2} last_log_growth_before_kill_ms={:.1} acked_after_last_growth={}",
+        Crash::total(&c.acked),
+        Crash::total(&c.on_disk),
+        Crash::total(&c.recovered),
+        c.lost_acked(),
+        c.durable_but_unacked(),
+        c.secs,
+        c.last_growth_ms,
+        c.acked_after_last_growth
     );
-    assert!(
-        missing <= allowed,
-        "async lost {missing} acknowledged commits, more than one flush interval ({allowed})"
+    for i in 0..WORKERS {
+        assert_eq!(
+            c.recovered[i], c.on_disk[i],
+            "r{i}: replay must recover exactly what was on disk"
+        );
+        assert!(
+            c.on_disk[i] <= c.acked[i] + 1,
+            "r{i}: more than one commit in flight"
+        );
+    }
+    assert_eq!(
+        c.lost_acked(),
+        not_written,
+        "only commits not yet written may be lost"
     );
+    assert!(Crash::total(&c.acked) > 0, "the load made no progress");
 }
 
 #[tokio::test(flavor = "multi_thread")]

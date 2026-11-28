@@ -297,14 +297,14 @@ Appends never cause a conflict in any mode.
 | `--durability` | Ack (HTTP 200) when | Loss on crash |
 |---|---|---|
 | `none` | immediately; no WAL | everything |
-| `async` (default) | immediately; writer flushes every `--flush-interval-ms` (10) | ≤ last flush interval |
+| `async` (default) | immediately; writer flushes every `--flush-interval-ms` (10) | the commits not yet handed to the OS: normally < one flush interval, more if the writer thread is starved (ADR-042) |
 | `fsync` | after the line is written **and** `fsync`ed **and** all lower `rv` for that record are durable (contiguous-ack rule) | none for acknowledged commits |
 
 **Contiguous-ack rule (fsync):** two commits on one record can reach the channel out of order (rv 18 before rv 17), because sending happens after the CAS. The writer writes lines in arrival order, but acknowledges rv *k* for a record only when every rv < *k* for that record is already fsynced. So a crash can never leave an acknowledged commit that depends on a missing one.
 
 **Visibility before durability:** the CAS makes a commit visible to readers immediately; the WAL write happens after. So a GET can observe a commit that is not yet durable, and after a crash that commit can be gone. Acknowledged commits are never lost in `fsync` mode, and the contiguous-ack rule ensures no acknowledged commit depends on a lost one — but a reader may have acted on data that disappeared. This is a deliberate trade-off (no extra latency on reads); it is listed in §15 and discussed in curriculum S12.
 
-**Details (ADR-025):** log lines are encoded before the compare-and-swap, so an encoding failure changes nothing. Creates are logged like commits and, in `fsync` mode, answered only once durable. In `async` mode the writer hands its buffer to the OS (`write`, no `fsync`) every flush interval: `kill -9` loses at most that interval, a power loss can lose whatever the OS had not written yet. A newly created log file also gets its directory fsynced.
+**Details (ADR-025):** log lines are encoded before the compare-and-swap, so an encoding failure changes nothing. Creates are logged like commits and, in `fsync` mode, answered only once durable. In `async` mode the writer hands its buffer to the OS (`write`, no `fsync`) every flush interval, and whenever its 8 KiB buffer fills: `kill -9` loses the acknowledged lines still in that buffer or in the writer's queue. That is normally less than one interval, but it has no fixed time bound when the writer thread is scheduled late (ADR-042). A power loss can also lose whatever the OS had not written yet. A newly created log file also gets its directory fsynced.
 
 **Incarnation lines (ADR-021):** on startup, after replay, the node writes `{"t":"start","incarnation":<max in log + 1>}` (1 for an empty log) and fsyncs it before it serves. `POST /admin/reset` truncates the log and writes a `start` line with the next incarnation.
 
@@ -493,7 +493,7 @@ Write pass/fail per invariant and details into the CSV row.
 - Read sets are declared by agents; an agent that under-declares can commit stale work.
 - LLM latency, token counts, and the rebase ratio are **modelled**, not measured, unless FR-B10 is done.
 - Workload is synthetic CRM data with 5 fixed roles.
-- `async` durability can lose the last flush interval of commits.
+- `async` durability loses the commits not yet written to the log at a crash: normally under one 10 ms flush interval, more on an overloaded machine where the writer thread runs late (ADR-042).
 - No idempotency keys: an HTTP-level retry after a lost response could double-apply (client does not retry at HTTP level; NG-12).
 - Visibility before durability: a GET can see a commit that is lost in a crash before it is fsynced (§7).
 - The crash test uses `kill -9`, which kills the process but not the OS: data already handed to the kernel survives it even without `fsync`. It proves the acknowledgement logic, not power-loss durability (that would need a VM hard reset or a fault-injecting filesystem; not done).

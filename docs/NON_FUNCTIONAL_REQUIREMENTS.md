@@ -46,7 +46,7 @@ All numbers on the developer's laptop, release builds, localhost. Record the mac
 | ID | Pri | Requirement | Target | How measured |
 |---|---|---|---|---|
 | NFR-REL-01 | MUST | Acknowledged commits survive a crash in `fsync` mode. | `kill -9` during a write load; after restart, every commit that got a 200 is present; state equals client ledger. | `scripts/crash_test.sh`, T1.7. |
-| NFR-REL-02 | MUST | `async` mode loss window is bounded and documented. | Loss ≤ commits from the last flush interval (default 10 ms). README states this. | Same script with `--durability async`, report count lost. |
+| NFR-REL-02 | MUST | `async` mode loss window is bounded and documented. | A crash loses only the acknowledged commits not yet handed to the OS: normally less than one flush interval (default 10 ms), more if the writer thread is not scheduled in time (ADR-042). Replay recovers exactly the commits in the log file. README states this. | Same script with `--durability async`: replay = log file at the kill; loss reported. |
 | NFR-REL-03 | MUST | Replay is safe with gaps. | Per record, replay stops at the first missing record version and logs a warning; it never applies a commit on top of a gap. | Unit test with a hand-crafted log containing a gap. |
 | NFR-REL-04 | SHOULD | Replay is fast. | 1,000,000 log lines replay in < 10 s. | Timed test with a generated log, T1.7. |
 | NFR-REL-05 | MUST | Graceful shutdown. | SIGINT/SIGTERM: stop accepting requests, flush log, exit 0. | Script in T1.7. |

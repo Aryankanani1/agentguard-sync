@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # T1.7 durability tests against the real release server binary:
 #   - kill -9 under load, 3 runs in fsync mode (no acknowledged commit may be lost)
-#   - kill -9 under load in async mode (loss counted; must fit one flush interval)
+#   - kill -9 under load in async mode (replay = the log file at the kill; loss = acked but not yet written)
 #   - SIGTERM: flush the log and exit 0
 #   - restart: next incarnation written durably before /health answers (ADR-021)
 #   - replay of 1,000,000 generated lines (target < 10 s, NFR-REL-04)
