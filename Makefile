@@ -32,6 +32,16 @@ learning-audit:
 server:
 	$(CARGO) run --release $(RUST) --bin agentguard-server -- --addr 127.0.0.1:8080
 
+# Same, plus POST /admin/reset (NFR-SEC-02). WAL_PATH moves the commit log (test-integration).
+WAL_PATH ?= data/commits.log
+server-admin:
+	$(CARGO) run --release $(RUST) --bin agentguard-server -- --addr 127.0.0.1:8080 \
+		--enable-admin --wal-path $(WAL_PATH)
+
+# Java contract tests (tag `integration`) against a live server-admin (T2.1).
+test-integration:
+	bash scripts/test_integration.sh
+
 # Durability: kill -9 under load (fsync x3, async), SIGTERM, restart, replay timing (T1.7).
 crash-test:
 	bash scripts/crash_test.sh
@@ -58,8 +68,6 @@ clean:
 	$(MVN) clean
 
 # Not built yet: each prints the task that builds it.
-test-integration: ; @echo "TODO T2.1"
-server-admin:     ; @echo "TODO T1.6"
 smoke:            ; @echo "TODO T2.6"
 bench-quick:      ; @echo "TODO T3.1"
 bench:            ; @echo "TODO T3.2"

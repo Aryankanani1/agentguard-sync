@@ -1,0 +1,164 @@
+package dev.agentguard.client;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import dev.agentguard.client.dto.CommitRequest;
+import dev.agentguard.client.dto.CommitResponse;
+import dev.agentguard.client.dto.ConflictResponse;
+import dev.agentguard.client.dto.FieldInit;
+import dev.agentguard.client.dto.LeaseResponse;
+import dev.agentguard.client.dto.LockedResponse;
+import dev.agentguard.client.dto.Op;
+import java.net.URI;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+/** Status-code handling and request encoding of {@link ApiClient}, against a stub server (no real server needed). */
+class ApiClientTest {
+
+    private StubServer stub;
+    private ApiClient client;
+
+    @BeforeEach
+    void start() throws Exception {
+        stub = new StubServer();
+        client = new ApiClient(stub.uri(), Json.STRICT);
+    }
+
+    @AfterEach
+    void stop() {
+        stub.close();
+    }
+
+    private static CommitRequest commit() {
+        return CommitRequest.field("a", "a/1", 3, Map.of("tier", 4L), List.of(Op.set("tier", 4, "gold")));
+    }
+
+    @Test
+    void sendsSnakeCaseJsonToTheCommitPath() throws Exception {
+        stub.reply(200, """
+                { "committed": true, "record_version": 2, "incarnation": 3, "field_versions": { "tier": 5 }, "stale": false }
+                """);
+        var outcome = client.commit("cust-1", commit());
+        assertEquals(5L, assertInstanceOf(CommitResponse.class, outcome).fieldVersions().get("tier"));
+        var seen = stub.last();
+        assertEquals("POST", seen.method());
+        assertEquals("/records/cust-1/commit", seen.pathAndQuery());
+        assertEquals("application/json", seen.contentType());
+        assertEquals(DtoJsonTest.written(commit()), DtoJsonTest.tree(seen.body()));
+        assertTrue(seen.body().contains("\"read_set\""));
+    }
+
+    @Test
+    void versionConflictIsAValueNotAnException() throws Exception {
+        stub.reply(409, """
+                { "committed": false, "error": "version_conflict", "record_version": 9, "incarnation": 3,
+                  "conflicts": [ { "field": "tier", "expected_version": 4, "current_version": 5,
+                                   "current_value": "platinum", "updated_by": "tier-0" } ] }
+                """);
+        var conflict = assertInstanceOf(ConflictResponse.class, client.commit("cust-1", commit()));
+        assertEquals("platinum", conflict.conflicts().getFirst().currentValue().stringValue());
+    }
+
+    @Test
+    void lockedLeaseIsAValueNotAnException() throws Exception {
+        stub.reply(423, """
+                { "error": "locked", "message": "lease held by email-0", "held_by": "email-0", "retry_after_ms": 4200 }
+                """);
+        var locked = assertInstanceOf(LockedResponse.class, client.acquireLease("cust-1", "billing-1", 1000));
+        assertEquals(4200, locked.retryAfterMs());
+        assertEquals("/records/cust-1/lease", stub.last().pathAndQuery());
+        assertEquals(Json.MAPPER.readTree("{ \"agent_id\": \"billing-1\", \"ttl_ms\": 1000 }"),
+                Json.MAPPER.readTree(stub.last().body()));
+    }
+
+    @Test
+    void grantedLeaseIsParsed() throws Exception {
+        stub.reply(200, "{ \"lease_id\": \"l-1\", \"expires_at_ms\": 42 }");
+        var lease = assertInstanceOf(LeaseResponse.class, client.acquireLease("cust-1", "billing-1", 1000));
+        assertEquals("l-1", lease.leaseId());
+    }
+
+    @Test
+    void otherErrorsThrowWithStatusCodeAndBody() {
+        String body = "{ \"error\": \"storage_unavailable\", \"message\": \"commit log unhealthy\" }";
+        stub.reply(503, body);
+        var e = assertThrows(ApiException.class, () -> client.commit("cust-1", commit()));
+        assertEquals(503, e.status());
+        assertEquals("storage_unavailable", e.code());
+        assertEquals(body, e.body());
+    }
+
+    @Test
+    void lockedCodeOnACommitIsAnException() {
+        stub.reply(423, "{ \"error\": \"lease_invalid\", \"message\": \"no lease\" }");
+        var e = assertThrows(ApiException.class, () -> client.commit("cust-1", commit()));
+        assertEquals("lease_invalid", e.code());
+    }
+
+    @Test
+    void nonJsonErrorBodyHasUnknownCode() {
+        stub.reply(502, "<html>bad gateway</html>");
+        var e = assertThrows(ApiException.class, () -> client.get("cust-1"));
+        assertEquals(502, e.status());
+        assertEquals("unknown", e.code());
+    }
+
+    @Test
+    void malformedSuccessBodyIsAnInvalidResponse() {
+        stub.reply(200, "{ not json");
+        var e = assertThrows(ApiException.class, client::stats);
+        assertEquals("invalid_response", e.code());
+    }
+
+    @Test
+    void getBuildsTheFieldsAndLogTailQuery() throws Exception {
+        stub.reply(200, "{ \"id\": \"c-1\", \"record_version\": 1, \"incarnation\": 3, \"fields\": {} }");
+        client.get("c-1", List.of("tier", "notes"), 5);
+        assertEquals("/records/c-1?fields=tier,notes&log_tail=5", stub.last().pathAndQuery());
+        client.get("c-1");
+        assertEquals("/records/c-1", stub.last().pathAndQuery());
+    }
+
+    @Test
+    void createExpects201() throws Exception {
+        stub.reply(201, "{ \"id\": \"c-1\", \"record_version\": 1, \"incarnation\": 3 }");
+        assertEquals(3, client.create("c-1", Map.of("tier", FieldInit.scalar("gold"))).incarnation());
+        assertEquals("/records", stub.last().pathAndQuery());
+    }
+
+    @Test
+    void releaseLeaseMaps204And404() throws Exception {
+        stub.reply(204, "");
+        assertTrue(client.releaseLease("cust-1", "l-1"));
+        assertEquals("DELETE", stub.last().method());
+        assertEquals("/records/cust-1/lease/l-1", stub.last().pathAndQuery());
+        stub.reply(404, "{ \"error\": \"not_found\", \"message\": \"no such lease\" }");
+        assertFalse(client.releaseLease("cust-1", "l-1"));
+    }
+
+    @Test
+    void resetExpects204() throws Exception {
+        stub.reply(204, "");
+        client.reset();
+        assertEquals("/admin/reset", stub.last().pathAndQuery());
+        stub.reply(404, "{ \"error\": \"not_found\", \"message\": \"admin disabled\" }");
+        assertEquals(404, assertThrows(ApiException.class, client::reset).status());
+    }
+
+    @Test
+    void healthIsTrueOn200AndFalseWhenNothingListens() throws Exception {
+        stub.reply(200, "ok");
+        assertTrue(client.health());
+        URI gone = stub.uri();
+        stub.close();
+        assertFalse(new ApiClient(gone).health());
+    }
+}

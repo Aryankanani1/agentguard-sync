@@ -223,3 +223,13 @@ Template:
   6. **Writer API:** `wal::writer::open` replays, writes and fsyncs the `start` line, then spawns the dedicated `wal-writer` thread (ADR-022); `WalWriter::shutdown` drains, flushes and fsyncs in both modes; a `LogFile` trait lets tests inject in-memory, slow or failing files.
   7. **Store API:** `Store::create` returns `Created { snapshot, durable }`, `Committed` gained `durable`; the API awaits them in `fsync` mode.
 - Evidence: `evidence/T1.7.md`.
+
+## ADR-026 — Java client details settled while building T2.1
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **Expected outcomes are values, the rest throws:** `commit` returns the sealed `CommitOutcome` (`CommitResponse` | `ConflictResponse` for 409 `version_conflict`); `acquireLease` returns the sealed `LeaseOutcome` (`LeaseResponse` | `LockedResponse` for 423 `locked`). Every other non-success status throws `ApiException(status, code, body)`. Its `code` is the `§3.7` `error`: `"unknown"` when the body has none, `"invalid_response"` when a success body can't be parsed. `releaseLease` returns `false` on 404 (unknown or already expired, `§3.5`), so a `finally` release never throws for an expired lease.
+  2. **Nulls are not sent:** an optional field that is `null` (`expected_record_version`, `lease_id`, `read_set`) is left out. The server treats a missing optional field like `null` (`serde(default)`); this matters for `read_set`, which must not be JSON `null`. A `set` op's `value` and a create's field `value` are always sent, so a JSON-null scalar stays possible.
+  3. **Tolerant reader, strict tests:** `Json.MAPPER` ignores unknown response fields, so fields added later (`rate_limited_total`, T4.3) don't break older agents. The contract tests use `Json.STRICT`, which fails on unknown fields, so every field the server sends must exist in a record.
+  4. **Transport:** one `HttpClient` per `ApiClient`, HTTP/1.1 (the server has no HTTP/2), connect timeout 5 s, request timeout 30 s. Calls block; agents run them on virtual threads. Checked `IOException` / `InterruptedException` reach the caller. 429/503 backoff stays with T2.4 (ADR-022).
+  5. **Integration tests:** tagged `integration`, excluded by default through the surefire `test.excludedGroups` property, so `mvn verify` needs no server. `make test-integration` (`scripts/test_integration.sh`) builds and starts `make server-admin` with a temporary `WAL_PATH` in its own process group, waits on `/health`, runs only the tagged tests, then stops the group. It refuses to run if something already answers on port 8080.
+- Evidence: `evidence/T2.1.md`.

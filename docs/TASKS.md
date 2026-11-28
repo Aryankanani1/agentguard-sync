@@ -20,7 +20,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.8 MutexStore + criterion microbenchmark (done 2026-11-27 — `evidence/T1.8.md`)
 - [x] T1.9 Load generator + server overhead + memory (done 2026-11-27 — `evidence/T1.9.md`)
 - **Part 2 — Java agents** (S17–S25)
-- [ ] T2.1 Maven project + ApiClient + contract tests
+- [x] T2.1 Maven project + ApiClient + contract tests (done 2026-11-27 — `evidence/T2.1.md`)
 - [ ] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled)
 - [ ] T2.3 Roles, task generator, prompts, ops builders, seed data
 - [ ] T2.4 Strategies S0–S5 + retry policy
@@ -164,8 +164,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.6
 - **Build:** DTO records mirroring `DESIGN.md §3`; `ApiClient` (create, get, commit, acquireLease, releaseLease, stats, reset, health) with `java.net.http.HttpClient`; `ApiException(status, code, body)`; 409 parsed into `ConflictResponse`.
 - **Done when:**
-  - [ ] Contract tests (tagged `integration`, run by `make test-integration` which starts the server via `make server-admin` and `scripts/wait_for_server.sh`) cover every endpoint and every mode, including parsing a real 409 and a real 423.
-  - [ ] `mvn verify` runs unit tests without a server; integration tests run only under the integration target.
+  - [x] Contract tests (tagged `integration`, run by `make test-integration` which starts the server via `make server-admin` and `scripts/wait_for_server.sh`) cover every endpoint and every mode, including parsing a real 409 and a real 423.
+  - [x] `mvn verify` runs unit tests without a server; integration tests run only under the integration target.
 - **Evidence:** test output from both targets.
 
 ### T2.2 — TokenModel + SimulatedLlm

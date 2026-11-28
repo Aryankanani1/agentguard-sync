@@ -18,6 +18,11 @@
     <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
     <main.class>dev.agentguard.bench.Main</main.class>
 
+    <!-- JUnit tags: `mvn verify` skips tests tagged `integration`; `make test-integration`
+         runs only those, against a live server (T2.1). -->
+    <test.groups></test.groups>
+    <test.excludedGroups>integration</test.excludedGroups>
+
     <jackson.version>3.3.0</jackson.version>
     <junit.version>6.1.3</junit.version>
 
@@ -78,6 +83,10 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-surefire-plugin</artifactId>
           <version>${surefire.plugin.version}</version>
+          <configuration>
+            <groups>${test.groups}</groups>
+            <excludedGroups>${test.excludedGroups}</excludedGroups>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>
