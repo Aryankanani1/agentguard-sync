@@ -30,7 +30,8 @@ final class Metadata {
         var m = new LinkedHashMap<String, Object>();
         m.put("written_at", Instant.now().toString());
         m.put("git_sha", command("git", "rev-parse", "HEAD"));
-        String status = command("git", "status", "--porcelain");
+        // results/ is this program's own output: a run must not mark its own checkout dirty.
+        String status = command("git", "status", "--porcelain", "--", ".", ":(exclude)results");
         m.put("git_dirty", status == null ? null : !status.isEmpty());
         m.put("os", System.getProperty("os.name") + " " + System.getProperty("os.version") + " " + System.getProperty("os.arch"));
         m.put("cpu", cpu());

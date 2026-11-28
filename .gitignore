@@ -2,9 +2,8 @@
 target/
 agents/target/
 
-# Runtime data and large generated logs
+# Runtime data; smoke and quick benchmark output (regenerated)
 data/
-results/events/
 results/smoke/
 results/quick/
 
