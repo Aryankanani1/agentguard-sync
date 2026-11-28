@@ -1,0 +1,46 @@
+# `make verify` on Linux (NFR-PORT-01, review fix ADR-042): fmt, clippy -D warnings, Rust tests,
+# mvn verify. Rust is pinned to the version the project was built with, so a newer clippy can't
+# fail the build for reasons unrelated to Linux.
+name: verify
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    name: make verify (Ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+
+      - name: Rust 1.99.0 with rustfmt and clippy
+        run: |
+          rustup toolchain install 1.99.0 --profile minimal --component rustfmt,clippy
+          rustup default 1.99.0
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('server/Cargo.lock') }}
+
+      - name: Tool versions
+        run: |
+          uname -a
+          rustc --version
+          java -version
+          mvn -v
+
+      - name: make verify
+        run: make verify

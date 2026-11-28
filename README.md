@@ -1,5 +1,7 @@
 # AgentGuard-Sync
 
+[![verify](https://github.com/Aryankanani1/agentguard-sync/actions/workflows/verify.yml/badge.svg)](https://github.com/Aryankanani1/agentguard-sync/actions/workflows/verify.yml)
+
 A Rust service that stores shared records for concurrent AI agents and commits every write as **one atomic compare-and-swap with per-field versions**. It comes with Java 21 agents (simulated LLM) and a benchmark that compares six coordination strategies on correctness, token cost and latency.
 
 This is an **implementation and reproduction** of 2026 research on concurrency control for LLM agents (S-Bus, CoAgent; see [Prior art](#prior-art)), not a new invention.
