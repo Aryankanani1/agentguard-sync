@@ -617,6 +617,21 @@ async fn crash_async_loses_only_commits_not_yet_written() {
         "only commits not yet written may be lost"
     );
     assert!(Crash::total(&c.acked) > 0, "the load made no progress");
+    // Sanity bounds against a broken writer: the checks above all still hold when nothing is
+    // written (a mutant that drops every commit line passed them). Generous on purpose, not the
+    // guarantee: a healthy writer grows the file every ~10 ms, and the worst runs so far lost
+    // under 1.1 % (ADR-042).
+    assert!(
+        c.last_growth_ms < 500.0,
+        "the log stopped growing {:.0} ms before the kill",
+        c.last_growth_ms
+    );
+    assert!(
+        c.lost_acked() * 20 < Crash::total(&c.acked),
+        "async lost {} of {} acknowledged commits, more than 5 %",
+        c.lost_acked(),
+        Crash::total(&c.acked)
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
