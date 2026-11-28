@@ -1,0 +1,30 @@
+{
+  "written_at" : "2026-11-28T05:01:27.942631Z",
+  "git_sha" : "f0f0be86b78d94e23809982bd8e26b4a4352a2e7",
+  "git_dirty" : false,
+  "os" : "Mac OS X 26.4.1 aarch64",
+  "cpu" : "Apple M1",
+  "cores" : 8,
+  "java" : "21.0.2+13-58",
+  "rustc" : "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "run_id" : "OCC_FIELD_REBASE-a8-r1-t8-s1-20261128T045914.177Z",
+  "config" : {
+    "strategy" : "OCC_FIELD_REBASE",
+    "agents" : 8,
+    "records" : 1,
+    "tasks_per_agent" : 8,
+    "seed" : 1,
+    "time_scale" : 1.0,
+    "model" : {
+      "ttft_min_ms" : 300.0,
+      "ttft_max_ms" : 800.0,
+      "tps_min" : 40.0,
+      "tps_max" : 80.0,
+      "rebase_output_ratio" : 0.3,
+      "rebase_instruction_tokens" : 100
+    },
+    "llm" : "simulated",
+    "url" : "http://127.0.0.1:8080",
+    "out" : "results/server_time_share"
+  }
+}

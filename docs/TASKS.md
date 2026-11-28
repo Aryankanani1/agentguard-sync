@@ -29,7 +29,7 @@ Rules (from `CLAUDE.md`):
 - [ ] T2.7 (COULD) Real LLM via LangChain4j + calibration — after the 8-week curriculum
 - **Part 3 — Benchmark and write-up** (S26–S28, S38–S39)
 - [x] T3.1 Matrix runner + presets + metadata (done 2026-11-27 — `evidence/T3.1.md`)
-- [ ] T3.2 Run full matrix
+- [x] T3.2 Run full matrix (done 2026-11-28 — `evidence/T3.2.md`)
 - [ ] T3.3 Charts + summary table
 - [ ] T3.4 Hypotheses H1–H5 + CoAgent comparison
 - [ ] T3.5 README
@@ -240,9 +240,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T3.1
 - **Build:** `make bench`. Also one S5 run at time scale 1.0, 8 agents, 1 record for `server_time_share` (NFR-PERF-02).
 - **Done when:**
-  - [ ] 144 rows; S0, S2–S5 pass I1–I4 in 100% of rows; wall time ≤ 45 min (or reported).
-  - [ ] `server_time_share` ≤ 1% at time scale 1.0 (or reported honestly).
-  - [ ] `results/` committed (except large event logs if > 50 MB; then keep a sample + note).
+  - [x] 144 rows; S0, S2–S5 pass I1–I4 in 100% of rows; wall time ≤ 45 min (or reported).
+  - [x] `server_time_share` ≤ 1% at time scale 1.0 (or reported honestly).
+  - [x] `results/` committed (except large event logs if > 50 MB; then keep a sample + note).
 - **Evidence:** wall time; invariant pass counts per strategy; server_time_share run output.
 
 ### T3.3 — Charts + summary table
