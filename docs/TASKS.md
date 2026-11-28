@@ -32,7 +32,7 @@ Rules (from `CLAUDE.md`):
 - [x] T3.2 Run full matrix (done 2026-11-28 — `evidence/T3.2.md`)
 - [x] T3.3 Charts + summary table (done 2026-11-28 — `evidence/T3.3.md`)
 - [x] T3.4 Hypotheses H1–H5 + CoAgent comparison (done 2026-11-28 — `evidence/T3.4.md`)
-- [ ] T3.5 README
+- [x] T3.5 README (done 2026-11-28 — `evidence/T3.5.md`)
 - [ ] T3.6 Final verification + claims audit
 - **Part 4 — Learning labs: database, caching, rate limiting, load balancing, HLD** (S29–S37)
 - [x] T4.1 Postgres baseline (isolation, locking, indexes) (done 2026-11-28 — `evidence/T4.1.md`)
@@ -268,8 +268,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T3.4, T4.5
 - **Build:** `README.md` sections: Problem · Prior art (links) · Design (diagram, modes, commit algorithm, lock-free scope stated precisely) · Strategies · Results (charts, SUMMARY table, hypotheses) · Learning labs (T4.1–T4.4 results, link to `docs/HLD.md`) · Reproduce (exact commands) · Limitations (`DESIGN.md §15` + simulator assumptions) · Non-goals · License.
 - **Done when:**
-  - [ ] Every number has a source reference (file path) next to it.
-  - [ ] No banned phrases (NFR-DOC-01): grep result is empty.
+  - [x] Every number has a source reference (file path) next to it.
+  - [x] No banned phrases (NFR-DOC-01): grep result is empty.
 - **Evidence:** grep output for banned phrases; list of numbers → sources.
 
 ### T3.6 — Final verification + claims audit
