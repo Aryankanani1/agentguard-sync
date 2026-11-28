@@ -83,6 +83,18 @@ pub enum Mode {
     Lease,
 }
 
+impl Mode {
+    /// The wire name, also used in logs.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Mode::Unchecked => "unchecked",
+            Mode::Record => "record",
+            Mode::Field => "field",
+            Mode::Lease => "lease",
+        }
+    }
+}
+
 /// One operation in a commit, tagged by `"op"` on the wire.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
@@ -234,6 +246,40 @@ pub struct LockedBody {
     pub message: String,
     pub held_by: String,
     pub retry_after_ms: u64,
+}
+
+/// `GET /stats` body (`DESIGN.md §3.6`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StatsResponse {
+    pub commits_total: ModeCounts,
+    pub conflicts_total: CheckedModeCounts,
+    pub cas_retries_total: u64,
+    pub stale_commits_total: u64,
+    pub leases: LeaseStats,
+    pub records: u64,
+    pub wal_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ModeCounts {
+    pub unchecked: u64,
+    pub record: u64,
+    pub field: u64,
+    pub lease: u64,
+}
+
+/// Only `record` and `field` mode can conflict.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckedModeCounts {
+    pub record: u64,
+    pub field: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LeaseStats {
+    pub granted: u64,
+    pub denied: u64,
+    pub expired: u64,
 }
 
 /// Body of every error except 409 `version_conflict` (`DESIGN.md §3.7`).

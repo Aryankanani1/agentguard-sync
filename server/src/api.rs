@@ -6,9 +6,10 @@ use crate::apply::{Rejection, validate_create};
 use crate::model::{
     CommitRequest, CommitResponse, ConflictResponse, CreateRecordRequest, CreateRecordResponse,
     ErrorBody, ErrorCode, Field, FieldView, LeaseRequest, LeaseResponse, LockedBody, RecordView,
-    Value,
+    StatsResponse, Value,
 };
 use crate::store::{Store, StoreError};
+use axum::body::Body;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
@@ -18,7 +19,11 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tower_http::trace::TraceLayer;
+use tracing::Span;
+use tracing::field::Empty;
 
 /// NFR-SEC-03: bodies above this are refused while buffering, before parsing.
 pub const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -31,15 +36,44 @@ pub const MAX_LEASE_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<dyn Store>,
+    /// `POST /admin/reset` answers only when this is on (`--enable-admin`, NFR-SEC-02).
+    pub admin_enabled: bool,
 }
 
 impl AppState {
     pub fn new(store: Arc<dyn Store>) -> Self {
-        Self { store }
+        Self {
+            store,
+            admin_enabled: false,
+        }
+    }
+
+    pub fn with_admin(mut self, enabled: bool) -> Self {
+        self.admin_enabled = enabled;
+        self
     }
 }
 
 pub fn build_router(state: AppState) -> Router {
+    // One span per request (NFR-OBS-01): request id, method, path; handlers add
+    // the record id and mode; the response adds the outcome (status code).
+    let next_id = Arc::new(AtomicU64::new(1));
+    let request_spans = TraceLayer::new_for_http()
+        .make_span_with(move |req: &Request<Body>| {
+            let request_id = next_id.fetch_add(1, Ordering::Relaxed);
+            tracing::info_span!(
+                "request",
+                request_id,
+                method = %req.method(),
+                path = %req.uri().path(),
+                record_id = Empty,
+                mode = Empty,
+                outcome = Empty,
+            )
+        })
+        .on_response(|resp: &Response, _latency: Duration, span: &Span| {
+            span.record("outcome", resp.status().as_u16());
+        });
     Router::new()
         .route("/health", get(health))
         .route("/records", post(create_record))
@@ -47,8 +81,11 @@ pub fn build_router(state: AppState) -> Router {
         .route("/records/{id}/commit", post(commit))
         .route("/records/{id}/lease", post(acquire_lease))
         .route("/records/{id}/lease/{lease_id}", delete(release_lease))
+        .route("/stats", get(stats))
+        .route("/admin/reset", post(admin_reset))
         .fallback(unknown_route)
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(request_spans)
         .with_state(state)
 }
 
@@ -86,6 +123,7 @@ async fn get_record(
     Path(id): Path<String>,
     params: Result<Query<GetParams>, QueryRejection>,
 ) -> Result<Json<RecordView>, ApiError> {
+    Span::current().record("record_id", id.as_str());
     let Query(params) = params.map_err(|r| ApiError::BadRequest(r.body_text()))?;
     let log_tail = params.log_tail.unwrap_or(DEFAULT_LOG_TAIL);
     if log_tail > MAX_LOG_TAIL {
@@ -140,6 +178,9 @@ async fn commit(
     Path(id): Path<String>,
     AppJson(req): AppJson<CommitRequest>,
 ) -> Result<Json<CommitResponse>, ApiError> {
+    let span = Span::current();
+    span.record("record_id", id.as_str());
+    span.record("mode", req.mode.as_str());
     let incarnation = st.store.incarnation();
     let done = st
         .store
@@ -191,6 +232,20 @@ async fn release_lease(
     st.store
         .release_lease(&id, &lease_id)
         .map_err(|e| ApiError::from_store(e, incarnation))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn stats(State(st): State<AppState>) -> Json<StatsResponse> {
+    Json(st.store.stats())
+}
+
+/// Clears records, leases and counters and starts a new incarnation (FR-S14, ADR-021).
+/// Without `--enable-admin` it looks exactly like an unknown route.
+async fn admin_reset(State(st): State<AppState>) -> Result<StatusCode, ApiError> {
+    if !st.admin_enabled {
+        return Err(ApiError::NotFound("no such route".into()));
+    }
+    st.store.reset();
     Ok(StatusCode::NO_CONTENT)
 }
 

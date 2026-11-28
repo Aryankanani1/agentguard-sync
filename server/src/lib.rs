@@ -4,4 +4,5 @@ pub mod api;
 pub mod apply;
 pub mod lease;
 pub mod model;
+pub mod stats;
 pub mod store;

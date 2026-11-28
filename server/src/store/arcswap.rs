@@ -9,9 +9,11 @@
 //! The record index is a `DashMap`, which uses sharded locks for lookup/insert.
 
 use super::{Committed, Store, StoreError};
+use crate::apply::Rejection;
 use crate::apply::apply;
 use crate::lease::{LeaseCounts, LeaseGrant, LeaseTable};
-use crate::model::{CommitRequest, Field, Mode, Snapshot};
+use crate::model::{CommitRequest, Field, Mode, Snapshot, StatsResponse};
+use crate::stats::Stats;
 use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
@@ -21,9 +23,10 @@ use std::time::{Duration, Instant};
 
 pub struct ArcSwapStore {
     records: DashMap<String, Arc<ArcSwap<Snapshot>>>,
-    cas_retries: AtomicU64,
     incarnation: AtomicU64,
     leases: LeaseTable,
+    /// Shared with the commit-log writer (T1.7), which adds `wal_bytes`.
+    stats: Arc<Stats>,
 }
 
 impl ArcSwapStore {
@@ -31,9 +34,9 @@ impl ArcSwapStore {
     pub fn new(incarnation: u64) -> Self {
         Self {
             records: DashMap::new(),
-            cas_retries: AtomicU64::new(0),
             incarnation: AtomicU64::new(incarnation),
             leases: LeaseTable::default(),
+            stats: Arc::new(Stats::default()),
         }
     }
 }
@@ -84,34 +87,43 @@ impl Store for ArcSwapStore {
         }
         loop {
             let cur = cell.load_full();
-            let out = apply(&cur, req, self.incarnation())?; // a conflict is final: no retry
+            let out = match apply(&cur, req, self.incarnation()) {
+                Ok(out) => out,
+                Err(rejection) => {
+                    if matches!(rejection, Rejection::Conflict { .. }) {
+                        self.stats.conflict(req.mode);
+                    }
+                    return Err(rejection.into()); // a conflict is final: no retry
+                }
+            };
             let next = Arc::new(out.next);
             // `cur` is still alive here, so its address can't be reused by another
             // snapshot: pointer equality means "nobody committed since we loaded".
             let prev = cell.compare_and_swap(&cur, Arc::clone(&next));
             if Arc::ptr_eq(&prev, &cur) {
+                self.stats.commit(req.mode, out.stale);
                 return Ok(Committed {
                     snapshot: next,
                     stale: out.stale,
                     field_versions: out.field_versions,
                 });
             }
-            // Lost the race: validate again against the newer snapshot. Relaxed is
-            // enough for a counter that orders nothing else.
-            self.cas_retries.fetch_add(1, Ordering::Relaxed);
+            // Lost the race: validate again against the newer snapshot.
+            self.stats.cas_retry();
         }
     }
 
     fn reset(&self) {
         self.records.clear();
         self.leases.clear();
-        self.cas_retries.store(0, Ordering::Relaxed);
+        self.stats.reset();
         // Versions restart at 1 for re-created records: old ones must not match (ADR-021).
         self.incarnation.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn cas_retries(&self) -> u64 {
-        self.cas_retries.load(Ordering::Relaxed)
+    fn stats(&self) -> StatsResponse {
+        self.stats
+            .view(self.leases.counts(), self.records.len() as u64)
     }
 
     // Relaxed: the incarnation is a plain number compared by `apply`; no other
@@ -238,7 +250,8 @@ mod tests {
             StoreError::Rejected(Rejection::Conflict { .. })
         ));
         assert_eq!(store.get("c1").unwrap().record_version, 1);
-        assert_eq!(store.cas_retries(), 0);
+        assert_eq!(store.stats().conflicts_total.field, 1);
+        assert_eq!(store.stats().cas_retries_total, 0);
     }
 
     #[test]
@@ -259,7 +272,7 @@ mod tests {
         store.create("c1", fields()).unwrap();
         store.reset();
         assert!(store.get("c1").is_none());
-        assert_eq!(store.cas_retries(), 0);
+        assert_eq!(store.stats().cas_retries_total, 0);
         assert_eq!(store.incarnation(), 2);
         store.create("c1", fields()).unwrap();
     }

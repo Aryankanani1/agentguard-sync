@@ -3,10 +3,13 @@
 use agentguard::api::{AppState, build_router};
 use agentguard::store::arcswap::ArcSwapStore;
 use clap::{Parser, ValueEnum};
+use std::io::IsTerminal;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use tracing_subscriber::EnvFilter;
+use tracing_subscriber::fmt::format::FmtSpan;
 
 /// Versioned shared-record service for concurrent AI agents.
 #[derive(Debug, Parser)]
@@ -70,37 +73,55 @@ fn describe(cli: &Cli) -> String {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Cli::parse();
+    init_logging(cli.log_json);
     if cli.store == StoreKind::Mutex {
-        eprintln!("agentguard-server: --store mutex arrives in T1.8");
+        tracing::error!("--store mutex arrives in T1.8");
         return ExitCode::FAILURE;
     }
     if cli.durability != Durability::None {
-        eprintln!(
-            "agentguard-server: warning: the commit log arrives in T1.7; running in memory only"
-        );
+        tracing::warn!("the commit log arrives in T1.7; running in memory only");
     }
     // ADR-021: without a log there is no previous incarnation to continue from,
     // so pick a random 63-bit one; it differs on every start.
     let incarnation = rand::random::<u64>() >> 1;
-    let state = AppState::new(Arc::new(ArcSwapStore::new(incarnation)));
+    let state =
+        AppState::new(Arc::new(ArcSwapStore::new(incarnation))).with_admin(cli.enable_admin);
     let listener = match tokio::net::TcpListener::bind(cli.addr).await {
         Ok(listener) => listener,
         Err(e) => {
-            eprintln!("agentguard-server: cannot bind {}: {e}", cli.addr);
+            tracing::error!("cannot bind {}: {e}", cli.addr);
             return ExitCode::FAILURE;
         }
     };
-    eprintln!(
-        "agentguard-server: {} incarnation={incarnation}",
+    tracing::info!(
+        "agentguard-server started: {} incarnation={incarnation}",
         describe(&cli)
     );
     match axum::serve(listener, build_router(state)).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("agentguard-server: server error: {e}");
+            tracing::error!("server error: {e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// `tracing` to stderr: one line per finished request span (NFR-OBS-01). Level from
+/// `RUST_LOG` (default `info`); `--log-json` switches to JSON lines.
+fn init_logging(json: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_span_events(FmtSpan::CLOSE)
+        .with_target(false)
+        .with_ansi(std::io::stderr().is_terminal())
+        .with_writer(std::io::stderr);
+    // try_init: if a subscriber is already set there is nothing more to do.
+    let _ = if json {
+        builder.json().try_init()
+    } else {
+        builder.try_init()
+    };
 }
 
 #[cfg(test)]

@@ -15,7 +15,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.3 Store trait + ArcSwapStore + concurrency stress tests (done 2026-11-27 — `evidence/T1.3.md`)
 - [x] T1.4 HTTP API (create/get/commit/health) + error model + limits (done 2026-11-27 — `evidence/T1.4.md`)
 - [x] T1.5 Leases + `lease` mode (done 2026-11-27 — `evidence/T1.5.md`)
-- [ ] T1.6 Stats, stale-commit accounting, tracing
+- [x] T1.6 Stats, stale-commit accounting, tracing (done 2026-11-28 — `evidence/T1.6.md`)
 - [ ] T1.7 WAL durability, replay, crash test
 - [ ] T1.8 MutexStore + criterion microbenchmark
 - [ ] T1.9 Load generator + server overhead + memory
@@ -116,9 +116,9 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T1.5
 - **Build:** `stats.rs` (atomics only), `GET /stats` per `DESIGN.md §3.6`, `POST /admin/reset` behind `--enable-admin`, `tracing` spans per request (request id, record id, mode, outcome), `--log-json`.
 - **Done when:**
-  - [ ] Test: after a scripted sequence (k commits per mode, c conflicts, s stale LWW commits), `/stats` matches exactly.
-  - [ ] Test: `/admin/reset` returns 404 without the flag; with it, clears records, leases, counters, and starts a new incarnation (ADR-021).
-  - [ ] Sample log lines show request spans.
+  - [x] Test: after a scripted sequence (k commits per mode, c conflicts, s stale LWW commits), `/stats` matches exactly.
+  - [x] Test: `/admin/reset` returns 404 without the flag; with it, clears records, leases, counters, and starts a new incarnation (ADR-021).
+  - [x] Sample log lines show request spans.
 - **Evidence:** test output; one `/stats` JSON; 3 sample log lines.
 
 ### T1.7 — WAL durability, replay, crash test

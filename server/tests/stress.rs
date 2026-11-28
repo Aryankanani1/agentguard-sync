@@ -129,7 +129,7 @@ fn field_mode_rmw_loses_no_updates(name: &str, store: Arc<dyn Store>) {
     println!(
         "EVIDENCE {name} field_rmw: expected={expected} actual={bal} conflicts={} cas_retries={}",
         conflicts.load(Ordering::Relaxed),
-        store.cas_retries()
+        store.stats().cas_retries_total
     );
     assert_eq!(bal, expected);
 }
@@ -193,13 +193,13 @@ fn appends_never_conflict(name: &str, store: Arc<dyn Store>) {
     let expected = APPEND_THREADS * APPENDS_PER_THREAD;
     println!(
         "EVIDENCE {name} appends: expected={expected} actual={items} conflicts=0 cas_retries={} elapsed_s={:.3} release={}",
-        store.cas_retries(),
+        store.stats().cas_retries_total,
         elapsed.as_secs_f64(),
         !cfg!(debug_assertions)
     );
     assert_eq!(items, expected);
     assert!(
-        store.cas_retries() > 0,
+        store.stats().cas_retries_total > 0,
         "32 threads on one record should lose some CAS races"
     );
     if !cfg!(debug_assertions) {

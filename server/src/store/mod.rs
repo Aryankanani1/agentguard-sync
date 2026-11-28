@@ -5,7 +5,7 @@ pub mod arcswap;
 
 use crate::apply::Rejection;
 use crate::lease::{LeaseCounts, LeaseError, LeaseGrant};
-use crate::model::{CommitRequest, Field, Snapshot};
+use crate::model::{CommitRequest, Field, Snapshot, StatsResponse};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,8 +24,8 @@ pub trait Store: Send + Sync {
     fn commit(&self, id: &str, req: &CommitRequest) -> Result<Committed, StoreError>;
     /// Remove every record and zero the counters (`POST /admin/reset`).
     fn reset(&self);
-    /// Commits that lost the race and were re-validated. Moves to `stats.rs` in T1.6.
-    fn cas_retries(&self) -> u64;
+    /// The `/stats` body: commit, conflict, CAS-retry, stale and lease counters, record count.
+    fn stats(&self) -> StatsResponse;
     /// The node's current incarnation (ADR-021); `reset` starts a new one.
     fn incarnation(&self) -> u64;
     /// Exclusive, time-limited lease on an existing record (FR-S10).
