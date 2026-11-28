@@ -233,3 +233,13 @@ Template:
   4. **Transport:** one `HttpClient` per `ApiClient`, HTTP/1.1 (the server has no HTTP/2), connect timeout 5 s, request timeout 30 s. Calls block; agents run them on virtual threads. Checked `IOException` / `InterruptedException` reach the caller. 429/503 backoff stays with T2.4 (ADR-022).
   5. **Integration tests:** tagged `integration`, excluded by default through the surefire `test.excludedGroups` property, so `mvn verify` needs no server. `make test-integration` (`scripts/test_integration.sh`) builds and starts `make server-admin` with a temporary `WAL_PATH` in its own process group, waits on `/health`, runs only the tagged tests, then stops the group. It refuses to run if something already answers on port 8080.
 - Evidence: `evidence/T2.1.md`.
+
+## ADR-027 — Simulated LLM details settled while building T2.2
+- Date / Status: 2026-11-27 / Accepted (decided from the docs, ADR-018)
+- Decision:
+  1. **TTFT and TPS are drawn per call, not per task:** `§9.3` seeds every call by `(seed, agent_id, task_index, kind, attempt_no)`; `§9.2` also lists "TTFT and TPS draws" under task generation. The per-call rule is the more specific one and gives every attempt its own draw, identical across strategies. So `TaskGenerator` (T2.3) draws record, base output tokens and billing delta only; `CallKey.rng(kind)` draws TTFT then TPS.
+  2. **One seed hash for the whole project:** `workload/Seeds.hash64` is the `§16.4` definition (FNV-1a 64 + splitmix64 finalizer) over the UTF-8 tuple joined with U+001F, feeding `java.util.SplittableRandom`. `Seeds` lives in `workload/` because T2.3's task generator uses it too.
+  3. **The simulated answer comes from the workload:** `LlmClient.complete(key, prompt, outputTokens, answer)` / `rebase(key, previous, diff, answer)`. `answer` is the deterministic template over the values read (FR-A07), which T2.3 builds per role; a real model would ignore it. The text is `answer` padded to `4 × tokens` characters, so its size matches its token count; a longer answer is kept whole. A rebase's text keeps the previous document's length, and only its output tokens shrink (`ceil(previous × ratio)`).
+  4. **Time scale:** `latency × time_scale` is slept with `Thread.sleep(Duration)` (nanosecond resolution, frees the carrier thread on a virtual thread); `time_scale = 0` does not sleep (unit tests, dry runs). `Completion.latencyMs` is the simulated, unscaled latency.
+  5. **`--llm real`:** `LlmMode.DEFAULT = SIMULATED`; `REAL` throws `UnsupportedOperationException` naming FR-A06 until `LangChainLlm` exists. The `llm` package has no network code, and `pom.xml` has no provider dependency (NFR-COST-01).
+- Evidence: `evidence/T2.2.md`.

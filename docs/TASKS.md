@@ -21,7 +21,7 @@ Rules (from `CLAUDE.md`):
 - [x] T1.9 Load generator + server overhead + memory (done 2026-11-27 — `evidence/T1.9.md`)
 - **Part 2 — Java agents** (S17–S25)
 - [x] T2.1 Maven project + ApiClient + contract tests (done 2026-11-27 — `evidence/T2.1.md`)
-- [ ] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled)
+- [x] T2.2 TokenModel + SimulatedLlm (seeded, time-scaled) (done 2026-11-27 — `evidence/T2.2.md`)
 - [ ] T2.3 Roles, task generator, prompts, ops builders, seed data
 - [ ] T2.4 Strategies S0–S5 + retry policy
 - [ ] T2.5 Runner, ledger, metrics, invariant checker, outputs, CLI
@@ -173,8 +173,8 @@ Already done. Proved the commit algorithm (`DESIGN.md §4`) compiles and holds i
 - **Depends on:** T2.1
 - **Build:** `TokenModel` and `SimulatedLlm` per `DESIGN.md §9.3–9.4`; per-call seed from `(seed, agent_id, task_index, kind, attempt_no)`; sleep `latency × time_scale` with `Thread.sleep` (virtual-thread friendly).
 - **Done when:**
-  - [ ] `SimulatedLlm` is the default `LlmClient`; no provider network calls without `--llm real` (NFR-COST-01).
-  - [ ] Tests: same inputs → identical tokens/latency; latency within model bounds over 10,000 draws; rebase tokens < full tokens; ratio configurable; `time_scale` 0.01 sleeps ≈ 1% of latency (tolerance test).
+  - [x] `SimulatedLlm` is the default `LlmClient`; no provider network calls without `--llm real` (NFR-COST-01).
+  - [x] Tests: same inputs → identical tokens/latency; latency within model bounds over 10,000 draws; rebase tokens < full tokens; ratio configurable; `time_scale` 0.01 sleeps ≈ 1% of latency (tolerance test).
 - **Evidence:** test output; a 5-row sample table of (role, full tokens, rebase tokens, latency).
 
 ### T2.3 — Workload: roles, task generator, prompts, ops, seed data
