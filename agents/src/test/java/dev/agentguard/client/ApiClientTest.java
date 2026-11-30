@@ -13,11 +13,17 @@ import dev.agentguard.client.dto.FieldInit;
 import dev.agentguard.client.dto.LeaseResponse;
 import dev.agentguard.client.dto.LockedResponse;
 import dev.agentguard.client.dto.Op;
+import com.sun.net.httpserver.HttpServer;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -183,7 +189,7 @@ class ApiClientTest {
     /** A client that records its backoff sleeps instead of sleeping. */
     private ApiClient backingOff(Backoff backoff, List<Long> sleeps) {
         return new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, backoff, sleeps::add, 0,
-                CacheListener.NONE);
+                CacheListener.NONE, ApiClient.MAX_IN_FLIGHT);
     }
 
     @Test
@@ -241,7 +247,7 @@ class ApiClientTest {
     void withACacheTheSecondGetRevalidatesAndA304ReturnsTheCachedRecord() throws Exception {
         var seen = new ArrayList<Boolean>();
         var cached = new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, Backoff.NONE, ms -> {},
-                8, (path, hit) -> seen.add(hit));
+                8, (path, hit) -> seen.add(hit), ApiClient.MAX_IN_FLIGHT);
         stub.then(200, VIEW, Map.of("ETag", "\"3.4\""));
         var first = cached.get("c-1", List.of("tier"), null);
         assertEquals(null, stub.last().ifNoneMatch(), "nothing cached yet");
@@ -257,7 +263,7 @@ class ApiClientTest {
     @Test
     void aChangedRecordIsA200ThatReplacesTheCachedEntry() throws Exception {
         var cached = new ApiClient(HttpClient.newHttpClient(), stub.uri(), Json.STRICT, Backoff.NONE, ms -> {},
-                8, CacheListener.NONE);
+                8, CacheListener.NONE, ApiClient.MAX_IN_FLIGHT);
         stub.then(200, VIEW, Map.of("ETag", "\"3.4\""));
         cached.get("c-1");
         stub.then(200, VIEW.replace("\"record_version\": 4", "\"record_version\": 5"), Map.of("ETag", "\"3.5\""));
@@ -276,6 +282,41 @@ class ApiClientTest {
         client.get("c-1");
         assertEquals(null, stub.last().ifNoneMatch());
         assertEquals(0, client.cacheHits() + client.cacheMisses());
+    }
+
+    @Test
+    void requestsBeyondTheInFlightCapWaitForAPermit() throws Exception {
+        var inFlight = new AtomicInteger();
+        var peak = new AtomicInteger();
+        HttpServer slow = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        slow.setExecutor(Executors.newVirtualThreadPerTaskExecutor()); // handles requests in parallel
+        slow.createContext("/", exchange -> {
+            peak.accumulateAndGet(inFlight.incrementAndGet(), Math::max);
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            inFlight.decrementAndGet();
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        slow.start();
+        var capped = new ApiClient(HttpClient.newHttpClient(),
+                URI.create("http://127.0.0.1:" + slow.getAddress().getPort()), Json.STRICT, Backoff.NONE, ms -> {},
+                0, CacheListener.NONE, 3);
+        try (var agents = Executors.newVirtualThreadPerTaskExecutor()) {
+            var calls = new ArrayList<Future<Boolean>>();
+            for (int i = 0; i < 12; i++) {
+                calls.add(agents.submit(capped::health));
+            }
+            for (var call : calls) {
+                assertTrue(call.get());
+            }
+        } finally {
+            slow.stop(0);
+        }
+        assertEquals(3, peak.get(), "at most 3 in flight, and 3 did run at once");
     }
 
     @Test

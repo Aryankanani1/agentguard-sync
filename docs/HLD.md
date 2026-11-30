@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **1.0** (2026-11-28). Review decisions: ADR-020, ADR-021 (draft review), ADR-038 (final review with the owner) |
+| Status | **1.1** (2026-11-30: §8 adds the measured single-machine scale, ADR-043). 1.0 (2026-11-28). Review decisions: ADR-020, ADR-021 (draft review), ADR-038 (final review with the owner) |
 | Implements | FR-D04, `DESIGN.md §16.6` |
 | Detail lives in | `DESIGN.md` (API, algorithms, layouts). This document is the map, not the manual |
 | Numbers | Every measured number names the file it comes from (`results/` or `evidence/`). Targets cite their NFR ID. Arithmetic on assumptions is labelled as such |
@@ -345,6 +345,14 @@ Framed as **agents per node** (owner decision, ADR-038). One agent task makes ab
 - **`fsync`, spread keys:** 873 (`results/pg/compare.csv`) ÷ 0.2 ≈ **4,400 agents** per node.
 - **Memory:** at ~5.9 KiB per record (`evidence/T1.9.md`), 1 GiB holds about 180,000 such records.
 - **Caveat:** single machine, client and server sharing 8 cores, closed loop. Treat these as orders of magnitude.
+
+**Measured on one machine (T5.1, ADR-043).** Server and simulated agents together on the 8-core, 8 GiB M1; OCC_FIELD with as many records as agents (`evidence/T5.1.md`).
+- **Real time (time scale 1.0):** 10,000, 20,000 and 30,000 agents committed every task with I1–I4 passing; p50 time to commit 4.6 / 5.2 / 7.3 s. At 40,000, each of 3 runs failed 1–2 of 80,000 tasks and p50 rose to 7.2–12.4 s.
+- **Flat out (LLM delay squeezed to milliseconds):** 2,700–3,600 tasks/s at 5,000 agents.
+- **The client side is the limit, not the server:**
+  - At 40,000 agents the agent JVM used up to 5.5 cores; the server used up to ~1 core and at most 165 MB RSS.
+  - Before the client capped requests in flight, 15,000 agents could not start at all: one connection per concurrent request ran into macOS's limit of 10,240 files per process.
+- **So:** the ~100,000 above is arithmetic for the server alone and was not tested; it needs the agents spread over other machines. One laptop running both sides reached 30,000.
 
 **Where the bottleneck is:**
 - **Spread keys:** the node is far from the limit for agent workloads. With `fsync`, the disk flush is the limit, and N nodes multiply it, because each record lives on one node.

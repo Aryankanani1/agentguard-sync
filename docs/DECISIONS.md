@@ -422,3 +422,35 @@ Template:
      - A mutation test showed the item 2 test could not fail for the worst bug: a writer that silently drops every commit line in async mode passed it (`on_disk=0 recovered=0 lost_acked=39087`). Replay still matched the empty file, and the loss still equalled the unwritten commits. The "loss = not written" assertion is implied by the exact-replay check.
      - The test now also asserts that the log grew within 500 ms of the kill and that the loss stays under 5 % of acknowledged commits. Both are generous: the worst real runs lost under 1.1 % (65 of 20,093 under a CPU hog here; 225 of ~22,000 on the reviewer's 2-core machine) with the last growth ≤ 15 ms. The mutant now fails ("the log stopped growing 1495 ms before the kill").
      - These bounds catch a broken writer; they are not the guarantee, which stays as in item 2.
+
+## ADR-043 — Single-machine scale: measure it, cap requests in flight (T5.1)
+- Date / Status: 2026-11-30 / Accepted (the owner asked how many agents one machine runs, chose to skip a 100,000-agent test, and asked for the remaining work)
+- Context: `HLD.md §8` estimated ~100,000 agents per node by arithmetic (20,479 increments/s ÷ 0.2 commits/s per agent). That counts the server only. In every run here the Java agents share the same 8 cores and 8 GiB.
+- Decision:
+  1. **Measure with `bench/scale.sh` (`make scale`).** OCC_FIELD with as many records as agents, in two modes: flat out (time scale 0.001, 4 tasks per agent) and real time (time scale 1.0, 2 tasks per agent). Between runs the script waits for TIME_WAIT sockets to drain. Each pooled connection leaves one for 30 s on macOS, and back-to-back 5,000-agent runs ran out of the 16,384 ephemeral ports ("Can't assign requested address").
+  2. **Two agent-side fixes from a JFR profile** (5,000 agents, flat out):
+     - `EventLog.emit` serialized JSON while holding its lock (20.7 % of samples). It now encodes outside the lock.
+     - `InvariantChecker.check` scanned the whole ledger once per record (19.2 %, quadratic). It now groups the ledger once.
+     - Outputs and tests are unchanged. Task throughput did not change measurably (2,240 / 2,738 / 3,128 → 2,943 / 2,429 / 2,799 tasks/s); the whole run got shorter (17 / 17 / 14 s → 13 / 14 / 13 s).
+  3. **`ApiClient` allows at most 1,000 requests in flight** (a fair `Semaphore`, held only around `http.send`, not during backoff sleeps).
+     - Why: for HTTP/1.1 the JDK client opens one connection per concurrent request and has no per-host cap. 15,000 real-time agents starting together failed with "Too many open files": macOS allows 10,240 files per process (`kern.maxfilesperproc`).
+     - With the cap, 15,000, 20,000 and 30,000 real-time agents commit every task with I1–I4 passing.
+     - `server_time_share` now includes time spent waiting for a permit.
+  4. **Rejected:**
+     - `-Djdk.httpclient.connectionPoolSize=64`. It bounds only idle connections, so the client opened 1,300–2,100 extra connections per run, and 1 of 3 runs failed with a connect timeout.
+     - Retrying failed connects in the client. NG-12 says the client retries only 429 and 503.
+     - Raising the OS limits (`sudo sysctl`). That changes the owner's machine, and the result would not carry over to other machines.
+- Consequences:
+  - The benchmark matrix is unaffected. With at most 16 agents, at most 16 requests are ever in flight, so the cap never binds; `results/` was not rerun.
+  - Flat out at 5,000 agents, the cap raised throughput (2,727 / 3,099 / 2,808 → 3,140 / 3,310 / 3,606 tasks/s) but conflicts rose from ~2,000–2,300 to ~3,000–3,160, and one run failed 1 task of 20,000. Waiting for a permit lengthens the time between read and commit.
+  - Flat out at 10,000 agents, runs failed with connect timeouts before the cap; with it they complete (39,997 and 39,998 of 40,000).
+  - In real time at 10,000 agents nothing measurable changed: conflicts 4,613 → 4,626, p50 time-to-commit 5.0 → 4.6 s.
+  - At 40,000 real-time agents scaling bends:
+    - Each run failed 1–2 of 80,000 tasks (attempts used up), and p50 time-to-commit was 7.2–12.4 s (4.6–5.2 s up to 20,000).
+    - The agent JVM used up to 5.5 cores and the server up to ~1 core while every agent started at once.
+    - About 60 MB of RAM was free; the JVM's resident set swung from 1 GB to 40 MB, i.e. its pages were being compressed or swapped.
+    - So the limit is this laptop's CPU and memory on the client side, not the server.
+  - Not found: why 10,000 flat-out agents hit connect timeouts without the cap.
+    - The listen queue never filled: at most 3 of its 128 slots in 389 samples.
+    - JFR's CPU-load events are unusable on macOS: they report the JVM at ~1 % while `ps` showed ~5 cores.
+  - `HLD.md §8` keeps the arithmetic for one server and adds the measured single-machine numbers next to it.

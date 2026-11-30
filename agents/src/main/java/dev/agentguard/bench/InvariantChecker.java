@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.stream.Collectors;
 
 /**
  * DESIGN.md §12: compare the final records (GET with {@code log_tail=1000}) and {@code /stats} with
@@ -24,9 +25,12 @@ public final class InvariantChecker {
         boolean i2 = true;
         boolean i4 = true;
         long drift = 0;
+        // Group once: scanning the whole ledger per record was quadratic (T5.1 profile).
+        Map<String, List<Ledger.Entry>> byRecord = ledger.entries().stream()
+                .collect(Collectors.groupingBy(Ledger.Entry::recordId));
         for (SeedData.Customer c : initial) {
             RecordView view = finals.get(c.id());
-            List<Ledger.Entry> mine = ledger.entries().stream().filter(e -> e.recordId().equals(c.id())).toList();
+            List<Ledger.Entry> mine = byRecord.getOrDefault(c.id(), List.of());
 
             long balance = Views.number(view, SeedData.BALANCE);
             long expectedBalance = c.balance() + sum(mine, SeedData.BALANCE);

@@ -40,6 +40,8 @@ Rules (from `CLAUDE.md`):
 - [x] T4.3 Token-bucket rate limiter (done 2026-11-28 — `evidence/T4.3.md`)
 - [x] T4.4 Consistent-hash router + health checks + load-balancing lab (done 2026-11-28 — `evidence/T4.4.md`)
 - [x] T4.5 High-level design document (`docs/HLD.md`) (done 2026-11-28 — `evidence/T4.5.md`)
+- **Part 5 — After completion: single-machine scale** (no curriculum session; ADR-043)
+- [x] T5.1 Single-machine agent scale + agent-side profile (done 2026-11-30 — `evidence/T5.1.md`)
 
 ---
 
@@ -349,3 +351,21 @@ In the curriculum these run between T3.4 and T3.5 (S29–S37). Specs: `DESIGN.md
   - [x] Every component named in a diagram exists in the repo (file or binary).
   - [x] Every failure mode states the expected behaviour and how it was observed (test or demo) or "not tested".
 - **Evidence:** list of numbers → source files; list of diagram components → repo paths.
+
+---
+
+## Part 5 — After completion: single-machine scale
+
+Added on 2026-11-30, after the owner asked how many agents one machine runs and chose to skip a 100,000-agent test (ADR-043). The benchmark matrix and its results are unchanged: with at most 16 agents, nothing added here comes into play.
+
+### T5.1 — Single-machine agent scale + agent-side profile
+- **Covers:** HLD §8 (capacity), NFR-PERF-02 (context only: its target is 8 agents)
+- **Depends on:** T3.2, T4.5
+- **Build:** `bench/scale.sh` + `make scale` (OCC_FIELD, as many records as agents; a flat-out mode with the LLM delay squeezed to milliseconds and a real-time mode at time scale 1.0); a JFR profile of the agent JVM; change only measured hot spots; name the limits found.
+- **Done when:**
+  - [x] A JFR profile of a 5,000-agent flat-out run names the agent-side hot spots with their sample shares.
+  - [x] Every change has before/after numbers from the same command in the same session with I1–I4 passing; a change that does not help is not kept and is reported.
+  - [x] Real-time runs from 10,000 agents upward: the largest count measured that commits every task with I1–I4 passing, and the limit that stopped larger runs (or where scaling bends).
+  - [x] HLD §8 and the README cite the measured numbers next to the arithmetic estimate.
+  - [x] `make verify` green.
+- **Evidence:** profile attribution; `EVIDENCE scale` lines; machine info and load.

@@ -158,6 +158,13 @@ Repair is the fastest correct approach in both. On tokens the result is the oppo
 - A commit request took **1.07 ms** at p99 with 16 clients on one hot record (target ≤ 2 ms; `evidence/T1.9.md`).
 - A full read-modify-write increment, with its conflict retries, took 25 ms at p99 there; that miss is reported with its analysis in `evidence/T1.9.md`.
 
+**How many agents one machine runs** (server and agents together on the 8-core, 8 GiB M1; OCC_FIELD, one record per agent; `evidence/T5.1.md`, ADR-043):
+- At time scale 1.0, **30,000 agents** committed every task with I1–I4 passing (p50 time to commit 7.3 s; 4.6 s at 10,000).
+- At 40,000, scaling bent: 1–2 of 80,000 tasks failed per run, and p50 rose to 7.2–12.4 s.
+- The limit was the client side: the agent JVM used up to 5.5 cores and the server about 1, with the laptop short of memory.
+- Getting past 15,000 needed a cap of 1,000 requests in flight in the Java client. Without it, one connection per request ran into macOS's limit of 10,240 open files per process.
+- A 100,000-agent test was not run.
+
 ## Learning labs
 
 Off or absent in the benchmark; each has its own evidence. Design and failure modes for all of them: [`docs/HLD.md`](docs/HLD.md).
@@ -197,6 +204,7 @@ Labs and other measurements:
 make crash-test        # kill -9 under load, SIGTERM, replay timing
 make loadgen           # server overhead without an LLM
 make microbench        # criterion: arcswap vs mutex store
+make scale             # how many agents this machine sustains, flat out and in real time (T5.1)
 make pg-up && make bench-pg && make pg-down   # needs a local PostgreSQL 18 (initdb, pg_ctl); uses 127.0.0.1:55432
 make cluster-up        # 3 nodes + router (ROUTER_PORT / NODE_PORT_BASE to move ports); make cluster-down
 ```

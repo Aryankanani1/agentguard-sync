@@ -22,6 +22,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicLong;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
@@ -43,6 +44,13 @@ public final class ApiClient implements RecordApi {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(5);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(30);
 
+    /**
+     * Requests in flight at once; the rest wait for a permit. The JDK client opens one connection
+     * per concurrent HTTP/1.1 request and has no per-host cap, so 15,000 agents starting together
+     * held 15,000 sockets and hit macOS's 10,240 files per process (T5.1).
+     */
+    static final int MAX_IN_FLIGHT = 1_000;
+
     /** How a backoff wait happens; tests record the waits instead. */
     interface Sleeper {
         void sleep(long ms) throws InterruptedException;
@@ -53,6 +61,7 @@ public final class ApiClient implements RecordApi {
     private final JsonMapper json;
     private final Backoff backoff;
     private final Sleeper sleeper;
+    private final Semaphore inFlight; // fair: waiting agents go in arrival order
     private final AtomicLong draws = new AtomicLong();
     private final VersionedRecordCache cache; // null when off
     private final CacheListener cacheListener;
@@ -78,11 +87,11 @@ public final class ApiClient implements RecordApi {
                         .version(HttpClient.Version.HTTP_1_1)
                         .connectTimeout(CONNECT_TIMEOUT)
                         .build(),
-                base, json, backoff, Thread::sleep, cacheCapacity, cacheListener);
+                base, json, backoff, Thread::sleep, cacheCapacity, cacheListener, MAX_IN_FLIGHT);
     }
 
     ApiClient(HttpClient http, URI base, JsonMapper json, Backoff backoff, Sleeper sleeper,
-            int cacheCapacity, CacheListener cacheListener) {
+            int cacheCapacity, CacheListener cacheListener, int maxInFlight) {
         if (cacheCapacity < 0) {
             throw new IllegalArgumentException("cache capacity must be >= 0, got " + cacheCapacity);
         }
@@ -91,6 +100,7 @@ public final class ApiClient implements RecordApi {
         this.json = json;
         this.backoff = backoff;
         this.sleeper = sleeper;
+        this.inFlight = new Semaphore(maxInFlight, true);
         this.cache = cacheCapacity == 0 ? null : new VersionedRecordCache(cacheCapacity);
         this.cacheListener = cacheListener;
     }
@@ -222,7 +232,13 @@ public final class ApiClient implements RecordApi {
         }
         HttpRequest built = request.build();
         for (int retry = 0; ; retry++) {
-            HttpResponse<String> response = http.send(built, HttpResponse.BodyHandlers.ofString());
+            HttpResponse<String> response;
+            inFlight.acquire();
+            try {
+                response = http.send(built, HttpResponse.BodyHandlers.ofString());
+            } finally {
+                inFlight.release(); // the body is read, so the connection is back in the pool
+            }
             int status = response.statusCode();
             if ((status != 429 && status != 503) || retry >= backoff.maxRetries()) {
                 return response;

@@ -9,7 +9,7 @@ MVN   := mvn -q -f agents/pom.xml
 
 .PHONY: build test test-integration verify stress server server-admin smoke \
         bench-quick bench plots loadgen microbench crash-test \
-        pg-up pg-down bench-pg cluster-up cluster-down learning-audit clean
+        pg-up pg-down bench-pg cluster-up cluster-down scale learning-audit clean
 
 build:
 	$(CARGO) build --release $(RUST)
@@ -52,6 +52,11 @@ bench-quick:
 
 bench:
 	bash bench/run_matrix.sh full
+
+# How many simulated agents this machine sustains, server and agents together (T5.1, ADR-043).
+scale:
+	bash bench/scale.sh throughput
+	bash bench/scale.sh realtime
 
 # Real-LLM calibration of the rebase/full token ratio (T2.7); needs ANTHROPIC_API_KEY or .env; costs money (cap $2).
 calibrate:
